@@ -22,6 +22,8 @@ jobs:
     with:
       seed: bootstrap-58019dfa
       seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
+      tests: |-
+        . --grant Tasks
       required: |-
         hirsel.ai/input@1/laws/action_buffer_laws
         hirsel.ai/input@1/laws/action_map_chord_hold_tap_axis_rebind_laws
