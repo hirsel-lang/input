@@ -1,0 +1,598 @@
+pub const SETTINGS_VERSION: u32 = 1u32
+
+pub const MAX_SETTINGS_BINDINGS: u64 = 512u64
+
+pub const MAX_CHORD_SOURCES: u64 = 16u64
+
+pub type NamedBinding {
+    action: String,
+    slot: u16,
+    kind: action.BindingKind,
+}
+
+pub type InputSettings {
+    version: u32,
+    sensitivity_x_milli: i32,
+    sensitivity_y_milli: i32,
+    invert_x: bool,
+    invert_y: bool,
+    deadzone_milli: i32,
+    hold_threshold_ticks: u32,
+    tap_window_ticks: u32,
+    buffer_window_ticks: u32,
+    bindings: List[NamedBinding],
+}
+
+pub type SettingsError: key + cross =
+    InvalidJson
+    | UnsupportedVersion
+    | MissingField
+    | InvalidField
+    | InvalidKeyCode
+    | InvalidMouseButton
+    | InvalidBinding
+    | EmptyChord
+    | UnknownAction
+    | TooManyBindings
+
+pub fn default_settings() -> InputSettings {
+    InputSettings(
+        version: SETTINGS_VERSION,
+        sensitivity_x_milli: 1000i32,
+        sensitivity_y_milli: 1000i32,
+        invert_x: false,
+        invert_y: false,
+        deadzone_milli: 0i32,
+        hold_threshold_ticks: 12u32,
+        tap_window_ticks: 8u32,
+        buffer_window_ticks: 6u32,
+        bindings: list.new(),
+    )
+}
+
+pub fn encode_key_code(code: gfx_core.input.KeyCode) -> String {
+    match code {
+        Unknown => string.from("Unknown"),
+        Escape => string.from("Escape"),
+        Enter => string.from("Enter"),
+        Tab => string.from("Tab"),
+        Backspace => string.from("Backspace"),
+        Insert => string.from("Insert"),
+        Delete => string.from("Delete"),
+        ArrowLeft => string.from("ArrowLeft"),
+        ArrowRight => string.from("ArrowRight"),
+        ArrowUp => string.from("ArrowUp"),
+        ArrowDown => string.from("ArrowDown"),
+        Home => string.from("Home"),
+        End => string.from("End"),
+        PageUp => string.from("PageUp"),
+        PageDown => string.from("PageDown"),
+        Shift => string.from("Shift"),
+        Control => string.from("Control"),
+        Alt => string.from("Alt"),
+        Meta => string.from("Meta"),
+        Space => string.from("Space"),
+        Function(n) => {
+            let mut out = string.from("Function:")
+            std.string.push_uint(mut out, int.widen(n), 10u32, 0u64, '0')
+            out
+        },
+        Extra(n) => {
+            let mut out = string.from("Extra:")
+            std.string.push_uint(mut out, int.widen(n), 10u32, 0u64, '0')
+            out
+        },
+    }
+}
+
+fn parse_u8_decimal(s: String) -> Option[u8] noalloc {
+    let Ok(v) = std.int.parse_uint(s, 10u32) else {
+        return None
+    }
+    if v > 255u64 {
+        return None
+    }
+    Some(int.truncate(v))
+}
+
+pub fn decode_key_code(name: String) -> Option[gfx_core.input.KeyCode] noalloc {
+    match name {
+        "Unknown" => Some(Unknown),
+        "Escape" => Some(Escape),
+        "Enter" => Some(Enter),
+        "Tab" => Some(Tab),
+        "Backspace" => Some(Backspace),
+        "Insert" => Some(Insert),
+        "Delete" => Some(Delete),
+        "ArrowLeft" => Some(ArrowLeft),
+        "ArrowRight" => Some(ArrowRight),
+        "ArrowUp" => Some(ArrowUp),
+        "ArrowDown" => Some(ArrowDown),
+        "Home" => Some(Home),
+        "End" => Some(End),
+        "PageUp" => Some(PageUp),
+        "PageDown" => Some(PageDown),
+        "Shift" => Some(Shift),
+        "Control" => Some(Control),
+        "Alt" => Some(Alt),
+        "Meta" => Some(Meta),
+        "Space" => Some(Space),
+        _ => {
+            if let Some(rest) = std.string.strip_prefix(name, "Function:") {
+                let Some(n) = parse_u8_decimal(rest) else {
+                    return None
+                }
+                return Some(Function(n))
+            }
+            if let Some(rest) = std.string.strip_prefix(name, "Extra:") {
+                let Some(n) = parse_u8_decimal(rest) else {
+                    return None
+                }
+                return Some(Extra(n))
+            }
+            None
+        },
+    }
+}
+
+pub fn encode_mouse_button(button: gfx_core.input.MouseButton) -> String {
+    match button {
+        Left => string.from("Left"),
+        Right => string.from("Right"),
+        Middle => string.from("Middle"),
+        Back => string.from("Back"),
+        Forward => string.from("Forward"),
+        Extra(n) => {
+            let mut out = string.from("Extra:")
+            std.string.push_uint(mut out, int.widen(n), 10u32, 0u64, '0')
+            out
+        },
+    }
+}
+
+pub fn decode_mouse_button(name: String) -> Option[gfx_core.input.MouseButton] noalloc {
+    match name {
+        "Left" => Some(Left),
+        "Right" => Some(Right),
+        "Middle" => Some(Middle),
+        "Back" => Some(Back),
+        "Forward" => Some(Forward),
+        _ => {
+            if let Some(rest) = std.string.strip_prefix(name, "Extra:") {
+                let Some(n) = parse_u8_decimal(rest) else {
+                    return None
+                }
+                return Some(Extra(n))
+            }
+            None
+        },
+    }
+}
+
+pub fn export_bindings[A](
+    map: action.ActionMap[A],
+    action_name: scoped fn(A) -> String,
+) -> List[NamedBinding] {
+    let mut out: List[NamedBinding] = list.with_capacity(list.len(map.bindings))
+    for b in map.bindings {
+        list.push(
+            mut out,
+            NamedBinding(
+                action: action_name(b.action),
+                slot: b.slot,
+                kind: action.clone_binding_kind(b.kind),
+            ),
+        )
+    }
+    out
+}
+
+pub fn import_bindings[A: key](
+    entries: List[NamedBinding],
+    parse_action: scoped fn(String) -> Option[A],
+) -> Result[action.ActionMap[A], SettingsError] {
+    if list.len(entries) > MAX_SETTINGS_BINDINGS {
+        return Error(TooManyBindings)
+    }
+    let mut map: action.ActionMap[A] = action.new_map()
+    for entry in entries {
+        let Some(act) = parse_action(entry.action) else {
+            return Error(UnknownAction)
+        }
+        match entry.kind {
+            Chord(sources: sources, ..) => {
+                if list.len(sources) == 0u64 || list.len(sources) > MAX_CHORD_SOURCES {
+                    return Error(EmptyChord)
+                }
+            },
+            Digital(..) | Axis(..) => (),
+        }
+        action.bind(mut map, take act, entry.slot, action.clone_binding_kind(entry.kind))
+    }
+    Ok(take map)
+}
+
+fn write_input_source(mut b: std.json.Builder, src: action.InputSource) {
+    std.json.begin_object(mut b)
+    match src {
+        Key(code) => {
+            std.json.builder_field_str(mut b, "type", "key")
+            let name = encode_key_code(code)
+            std.json.builder_field_str(mut b, "code", name)
+        },
+        Mouse(button) => {
+            std.json.builder_field_str(mut b, "type", "mouse")
+            let name = encode_mouse_button(button)
+            std.json.builder_field_str(mut b, "button", name)
+        },
+        WheelPositiveY => std.json.builder_field_str(mut b, "type", "wheel_pos_y"),
+        WheelNegativeY => std.json.builder_field_str(mut b, "type", "wheel_neg_y"),
+        WheelPositiveX => std.json.builder_field_str(mut b, "type", "wheel_pos_x"),
+        WheelNegativeX => std.json.builder_field_str(mut b, "type", "wheel_neg_x"),
+    }
+    std.json.end_object(mut b)
+}
+
+fn write_trigger(mut b: std.json.Builder, trigger: action.Trigger) {
+    std.json.begin_object(mut b)
+    match trigger {
+        Press => std.json.builder_field_str(mut b, "type", "press"),
+        Release => std.json.builder_field_str(mut b, "type", "release"),
+        Hold(min_ticks) => {
+            std.json.builder_field_str(mut b, "type", "hold")
+            std.json.builder_field_u64(mut b, "ticks", int.widen(min_ticks))
+        },
+        Tap(max_ticks) => {
+            std.json.builder_field_str(mut b, "type", "tap")
+            std.json.builder_field_u64(mut b, "ticks", int.widen(max_ticks))
+        },
+    }
+    std.json.end_object(mut b)
+}
+
+fn write_axis_source(mut b: std.json.Builder, src: action.AxisSource) {
+    std.json.begin_object(mut b)
+    match src {
+        DigitalPair(negative, positive) => {
+            std.json.builder_field_str(mut b, "type", "digital_pair")
+            std.json.builder_key(mut b, "negative")
+            write_input_source(mut b, negative)
+            std.json.builder_key(mut b, "positive")
+            write_input_source(mut b, positive)
+        },
+        MouseDeltaX(scale_milli) => {
+            std.json.builder_field_str(mut b, "type", "mouse_delta_x")
+            std.json.builder_field_i64(mut b, "scale_milli", int.widen(scale_milli))
+        },
+        MouseDeltaY(scale_milli) => {
+            std.json.builder_field_str(mut b, "type", "mouse_delta_y")
+            std.json.builder_field_i64(mut b, "scale_milli", int.widen(scale_milli))
+        },
+        WheelX(scale_milli) => {
+            std.json.builder_field_str(mut b, "type", "wheel_x")
+            std.json.builder_field_i64(mut b, "scale_milli", int.widen(scale_milli))
+        },
+        WheelY(scale_milli) => {
+            std.json.builder_field_str(mut b, "type", "wheel_y")
+            std.json.builder_field_i64(mut b, "scale_milli", int.widen(scale_milli))
+        },
+    }
+    std.json.end_object(mut b)
+}
+
+fn write_binding_kind(
+    mut b: std.json.Builder,
+    kind: action.BindingKind,
+) -> Result[(), SettingsError] {
+    std.json.begin_object(mut b)
+    match kind {
+        Digital(source, trigger) => {
+            std.json.builder_field_str(mut b, "kind", "digital")
+            std.json.builder_key(mut b, "source")
+            write_input_source(mut b, source)
+            std.json.builder_key(mut b, "trigger")
+            write_trigger(mut b, trigger)
+        },
+        Chord(sources, trigger) => {
+            if list.len(sources) == 0u64 || list.len(sources) > MAX_CHORD_SOURCES {
+                return Error(EmptyChord)
+            }
+            std.json.builder_field_str(mut b, "kind", "chord")
+            std.json.builder_field_array(mut b, "sources")
+            for src in sources {
+                write_input_source(mut b, src)
+            }
+            std.json.end_array(mut b)
+            std.json.builder_key(mut b, "trigger")
+            write_trigger(mut b, trigger)
+        },
+        Axis(source) => {
+            std.json.builder_field_str(mut b, "kind", "axis")
+            std.json.builder_key(mut b, "source")
+            write_axis_source(mut b, source)
+        },
+    }
+    std.json.end_object(mut b)
+    Ok(())
+}
+
+pub fn encode_json(s: InputSettings) -> Result[String, SettingsError] {
+    if s.version != SETTINGS_VERSION {
+        return Error(UnsupportedVersion)
+    }
+    if s.deadzone_milli < 0i32 || s.deadzone_milli > 1000i32 {
+        return Error(InvalidField)
+    }
+    if list.len(s.bindings) > MAX_SETTINGS_BINDINGS {
+        return Error(TooManyBindings)
+    }
+    let mut b = std.json.builder()
+    std.json.begin_object(mut b)
+    std.json.builder_field_u64(mut b, "version", int.widen(s.version))
+    std.json.builder_field_i64(mut b, "sensitivity_x_milli", int.widen(s.sensitivity_x_milli))
+    std.json.builder_field_i64(mut b, "sensitivity_y_milli", int.widen(s.sensitivity_y_milli))
+    std.json.builder_field_bool(mut b, "invert_x", s.invert_x)
+    std.json.builder_field_bool(mut b, "invert_y", s.invert_y)
+    std.json.builder_field_i64(mut b, "deadzone_milli", int.widen(s.deadzone_milli))
+    std.json.builder_field_u64(mut b, "hold_threshold_ticks", int.widen(s.hold_threshold_ticks))
+    std.json.builder_field_u64(mut b, "tap_window_ticks", int.widen(s.tap_window_ticks))
+    std.json.builder_field_u64(mut b, "buffer_window_ticks", int.widen(s.buffer_window_ticks))
+    std.json.builder_field_array(mut b, "bindings")
+    for entry in s.bindings {
+        std.json.begin_object(mut b)
+        std.json.builder_field_str(mut b, "action", entry.action)
+        std.json.builder_field_u64(mut b, "slot", int.widen(entry.slot))
+        std.json.builder_key(mut b, "binding")
+        write_binding_kind(mut b, entry.kind)?
+        std.json.end_object(mut b)
+    }
+    std.json.end_array(mut b)
+    std.json.end_object(mut b)
+    Ok(std.json.finish_builder(take b))
+}
+
+fn map_field_err(take err: std.json.FieldError) -> SettingsError noalloc {
+    match err {
+        MissingField => MissingField,
+        NotObject | UnexpectedKind | NumberRange => InvalidField,
+    }
+}
+
+fn read_i32_field(obj: std.json.Json, name: String) -> Result[i32, SettingsError] {
+    let v = result.map_err(std.json.i64_field(obj, name), map_field_err)?
+    if v < -2147483648i64 || v > 2147483647i64 {
+        return Error(InvalidField)
+    }
+    Ok(int.truncate(v))
+}
+
+fn read_u32_field(obj: std.json.Json, name: String) -> Result[u32, SettingsError] {
+    let v = result.map_err(std.json.u64_field(obj, name), map_field_err)?
+    if v > 4294967295u64 {
+        return Error(InvalidField)
+    }
+    Ok(int.truncate(v))
+}
+
+fn read_u16_field(obj: std.json.Json, name: String) -> Result[u16, SettingsError] {
+    let v = result.map_err(std.json.u64_field(obj, name), map_field_err)?
+    if v > 65535u64 {
+        return Error(InvalidField)
+    }
+    Ok(int.truncate(v))
+}
+
+fn read_input_source(node: std.json.Json) -> Result[action.InputSource, SettingsError] {
+    let kind = result.map_err(std.json.text_field(node, "type"), map_field_err)?
+    match kind {
+        "key" => {
+            let code_str = result.map_err(std.json.text_field(node, "code"), map_field_err)?
+            let Some(code) = decode_key_code(code_str) else {
+                return Error(InvalidKeyCode)
+            }
+            Ok(Key(code: code))
+        },
+        "mouse" => {
+            let btn_str = result.map_err(std.json.text_field(node, "button"), map_field_err)?
+            let Some(btn) = decode_mouse_button(btn_str) else {
+                return Error(InvalidMouseButton)
+            }
+            Ok(Mouse(button: btn))
+        },
+        "wheel_pos_y" => Ok(WheelPositiveY),
+        "wheel_neg_y" => Ok(WheelNegativeY),
+        "wheel_pos_x" => Ok(WheelPositiveX),
+        "wheel_neg_x" => Ok(WheelNegativeX),
+        _ => Error(InvalidBinding),
+    }
+}
+
+fn read_trigger(node: std.json.Json) -> Result[action.Trigger, SettingsError] {
+    let kind = result.map_err(std.json.text_field(node, "type"), map_field_err)?
+    match kind {
+        "press" => Ok(Press),
+        "release" => Ok(Release),
+        "hold" => {
+            let ticks = read_u32_field(node, "ticks")?
+            Ok(Hold(min_ticks: ticks))
+        },
+        "tap" => {
+            let ticks = read_u32_field(node, "ticks")?
+            Ok(Tap(max_ticks: ticks))
+        },
+        _ => Error(InvalidBinding),
+    }
+}
+
+fn read_axis_source(node: std.json.Json) -> Result[action.AxisSource, SettingsError] {
+    let kind = result.map_err(std.json.text_field(node, "type"), map_field_err)?
+    match kind {
+        "digital_pair" => {
+            let neg = match std.json.object_field(node, "negative") {
+                Ok(v) => read_input_source(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            let pos = match std.json.object_field(node, "positive") {
+                Ok(v) => read_input_source(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            Ok(DigitalPair(negative: neg, positive: pos))
+        },
+        "mouse_delta_x" => {
+            let scale = read_i32_field(node, "scale_milli")?
+            Ok(MouseDeltaX(scale_milli: scale))
+        },
+        "mouse_delta_y" => {
+            let scale = read_i32_field(node, "scale_milli")?
+            Ok(MouseDeltaY(scale_milli: scale))
+        },
+        "wheel_x" => {
+            let scale = read_i32_field(node, "scale_milli")?
+            Ok(WheelX(scale_milli: scale))
+        },
+        "wheel_y" => {
+            let scale = read_i32_field(node, "scale_milli")?
+            Ok(WheelY(scale_milli: scale))
+        },
+        _ => Error(InvalidBinding),
+    }
+}
+
+fn read_binding_kind(node: std.json.Json) -> Result[action.BindingKind, SettingsError] {
+    let kind = result.map_err(std.json.text_field(node, "kind"), map_field_err)?
+    match kind {
+        "digital" => {
+            let src = match std.json.object_field(node, "source") {
+                Ok(v) => read_input_source(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            let trig = match std.json.object_field(node, "trigger") {
+                Ok(v) => read_trigger(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            Ok(Digital(source: src, trigger: trig))
+        },
+        "chord" => {
+            let mut srcs: List[action.InputSource] = list.new()
+            match std.json.array_field(node, "sources") {
+                Ok(arr) => {
+                    let Some(n) = std.json.array_len(arr) else {
+                        return Error(InvalidBinding)
+                    }
+                    if n == 0u64 || n > MAX_CHORD_SOURCES {
+                        return Error(EmptyChord)
+                    }
+                    for i in 0u64 .. n {
+                        let Some(elem) = std.json.array_get(arr, i) else {
+                            return Error(InvalidBinding)
+                        }
+                        let src = read_input_source(elem)?
+                        list.push(mut srcs, src)
+                    }
+                },
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            let trig = match std.json.object_field(node, "trigger") {
+                Ok(v) => read_trigger(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            Ok(Chord(sources: take srcs, trigger: trig))
+        },
+        "axis" => {
+            let src = match std.json.object_field(node, "source") {
+                Ok(v) => read_axis_source(v)?,
+                Error(take e) => return Error(map_field_err(take e)),
+            }
+            Ok(Axis(source: src))
+        },
+        _ => Error(InvalidBinding),
+    }
+}
+
+pub fn decode_json(raw: String) -> Result[InputSettings, SettingsError] {
+    region r {
+        let Ok(doc) = std.json.parse(r, raw) else {
+            return Error(InvalidJson)
+        }
+        let version = read_u32_field(doc, "version")?
+        if version != SETTINGS_VERSION {
+            return Error(UnsupportedVersion)
+        }
+        let sensitivity_x_milli = read_i32_field(doc, "sensitivity_x_milli")?
+        let sensitivity_y_milli = read_i32_field(doc, "sensitivity_y_milli")?
+        let invert_x = result.map_err(std.json.bool_field(doc, "invert_x"), map_field_err)?
+        let invert_y = result.map_err(std.json.bool_field(doc, "invert_y"), map_field_err)?
+        let deadzone_milli = read_i32_field(doc, "deadzone_milli")?
+        if deadzone_milli < 0i32 || deadzone_milli > 1000i32 {
+            return Error(InvalidField)
+        }
+        let hold_threshold_ticks = read_u32_field(doc, "hold_threshold_ticks")?
+        let tap_window_ticks = read_u32_field(doc, "tap_window_ticks")?
+        let buffer_window_ticks = read_u32_field(doc, "buffer_window_ticks")?
+        let mut bindings: List[NamedBinding] = list.new()
+        match std.json.array_field(doc, "bindings") {
+            Ok(arr) => {
+                let Some(n) = std.json.array_len(arr) else {
+                    return Error(InvalidField)
+                }
+                if n > MAX_SETTINGS_BINDINGS {
+                    return Error(TooManyBindings)
+                }
+                for i in 0u64 .. n {
+                    let Some(item) = std.json.array_get(arr, i) else {
+                        return Error(InvalidBinding)
+                    }
+                    let act = result.map_err(std.json.text_field(item, "action"), map_field_err)?
+                    if string.byte_len(act) == 0u64 {
+                        return Error(InvalidBinding)
+                    }
+                    let slot = read_u16_field(item, "slot")?
+                    let kind = match std.json.object_field(item, "binding") {
+                        Ok(v) => read_binding_kind(v)?,
+                        Error(take e) => return Error(map_field_err(take e)),
+                    }
+                    list.push(
+                        mut bindings,
+                        NamedBinding(action: take act, slot: slot, kind: take kind),
+                    )
+                }
+            },
+            Error(take e) => return Error(map_field_err(take e)),
+        }
+        Ok(InputSettings(
+            version: version,
+            sensitivity_x_milli: sensitivity_x_milli,
+            sensitivity_y_milli: sensitivity_y_milli,
+            invert_x: invert_x,
+            invert_y: invert_y,
+            deadzone_milli: deadzone_milli,
+            hold_threshold_ticks: hold_threshold_ticks,
+            tap_window_ticks: tap_window_ticks,
+            buffer_window_ticks: buffer_window_ticks,
+            bindings: take bindings,
+        ))
+    }
+}
+
+pub fn settings_eq(a: InputSettings, b: InputSettings) -> bool noalloc {
+    if a.version != b.version
+        || a.sensitivity_x_milli != b.sensitivity_x_milli
+        || a.sensitivity_y_milli != b.sensitivity_y_milli
+        || a.invert_x != b.invert_x
+        || a.invert_y != b.invert_y
+        || a.deadzone_milli != b.deadzone_milli
+        || a.hold_threshold_ticks != b.hold_threshold_ticks
+        || a.tap_window_ticks != b.tap_window_ticks
+        || a.buffer_window_ticks != b.buffer_window_ticks
+        || list.len(a.bindings) != list.len(b.bindings) {
+        return false
+    }
+    for i in 0u64 .. list.len(a.bindings) {
+        if a.bindings[i].action != b.bindings[i].action
+            || a.bindings[i].slot != b.bindings[i].slot
+            || !action.binding_kind_eq(a.bindings[i].kind, b.bindings[i].kind) {
+            return false
+        }
+    }
+    true
+}

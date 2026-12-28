@@ -1,0 +1,42 @@
+pkg_v1.Package(
+    name: "hirsel.ai/input",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some(
+        "Generic action mapping, tick input state, bounded action buffering, deterministic capture/replay, and settings serialization.",
+    ),
+    topics: Some(["input", "actions", "replay", "gamedev", "simulation"]),
+    charge: ChargeV1,
+    sources: [
+        ("state.hirsel", "state"),
+        ("action.hirsel", "action"),
+        ("buffer.hirsel", "buffer"),
+        ("replay.hirsel", "replay"),
+        ("settings.hirsel", "settings"),
+        ("session.hirsel", "session"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "gfx_core",
+            Published(
+                package: "hirsel.ai/gfx_core",
+                major: 1,
+                root: "sha256:0a822b07964066a855c9b720b0683a2592a88fa06f721305500344a938fcc6dc",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/gfx",
+                    rev: "b0d4741fa7954360ce7788a8552d51b7851b6640",
+                    reference: None,
+                    dir: Some("gfx_core"),
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [Tasks],
+        runs: [],
+    )),
+)

@@ -1,0 +1,32 @@
+name: Package laws
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
+    with:
+      seed: bootstrap-58019dfa
+      seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
+      required: |-
+        hirsel.ai/input@1/laws/action_buffer_laws
+        hirsel.ai/input@1/laws/action_map_chord_hold_tap_axis_rebind_laws
+        hirsel.ai/input@1/laws/capture_replay_rollback_and_sim_laws
+        hirsel.ai/input@1/laws/focus_loss_reset_laws
+        hirsel.ai/input@1/laws/press_release_and_edge_laws
+        hirsel.ai/input@1/laws/settings_round_trip_laws
+      floors: '{".": 6}'

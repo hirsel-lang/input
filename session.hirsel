@@ -1,0 +1,61 @@
+pub type InputSession[A] {
+    state: state.InputState,
+    tracker: action.ActionTracker,
+    buffer: buffer.InputBuffer[A],
+}
+
+pub type Checkpoint[A] {
+    tick: u64,
+    state: state.InputState,
+    tracker: action.ActionTracker,
+    buffer: buffer.InputBuffer[A],
+}
+
+pub fn new[A](buffer_capacity: u64) -> Option[InputSession[A]] {
+    let Some(buf) = buffer.new::[A](buffer_capacity) else {
+        return None
+    }
+    Some(InputSession(state: state.new(), tracker: action.new_tracker(), buffer: take buf))
+}
+
+pub fn step[A: key + plain](
+    mut sess: InputSession[A],
+    map: action.ActionMap[A],
+    tick: u64,
+    events: List[replay.RecordedEvent],
+) -> action.ActionFrame[A] {
+    state.begin_tick_at(mut sess.state, tick)
+    replay.apply_recorded_events(mut sess.state, events)
+    let frame = action.evaluate(map, mut sess.tracker, sess.state)
+    if state.did_lose_focus(sess.state) {
+        buffer.clear(mut sess.buffer)
+    } else {
+        buffer.record_triggered(mut sess.buffer, frame, tick)
+    }
+    frame
+}
+
+pub fn step_headless[A: key + plain](
+    mut sess: InputSession[A],
+    map: action.ActionMap[A],
+    mut provider: replay.HeadlessProvider,
+    tick: u64,
+) -> action.ActionFrame[A] {
+    let events = replay.poll_tick(mut provider, tick)
+    step(mut sess, map, tick, events)
+}
+
+pub fn checkpoint[A: plain](sess: InputSession[A]) -> Checkpoint[A] {
+    Checkpoint(
+        tick: state.tick(sess.state),
+        state: state.clone(sess.state),
+        tracker: action.clone_tracker(sess.tracker),
+        buffer: buffer.clone(sess.buffer),
+    )
+}
+
+pub fn rollback[A: plain](mut sess: InputSession[A], snap: Checkpoint[A]) {
+    let _ = replace(mut sess.state, state.clone(snap.state))
+    let _ = replace(mut sess.tracker, action.clone_tracker(snap.tracker))
+    let _ = replace(mut sess.buffer, buffer.clone(snap.buffer))
+}

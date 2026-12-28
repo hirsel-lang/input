@@ -1,0 +1,882 @@
+type TestAction: key + plain =
+    ActPrimary
+    | ActSecondary
+    | ActChord
+    | ActHold
+    | ActTap
+    | AxisMoveX
+    | AxisLookX
+    | AxisScrollY
+
+fn test_action_name(a: TestAction) -> String {
+    match a {
+        ActPrimary => string.from("primary"),
+        ActSecondary => string.from("secondary"),
+        ActChord => string.from("chord"),
+        ActHold => string.from("hold"),
+        ActTap => string.from("tap"),
+        AxisMoveX => string.from("axis_move_x"),
+        AxisLookX => string.from("axis_look_x"),
+        AxisScrollY => string.from("axis_scroll_y"),
+    }
+}
+
+fn parse_test_action(name: String) -> Option[TestAction] noalloc {
+    match name {
+        "primary" => Some(ActPrimary),
+        "secondary" => Some(ActSecondary),
+        "chord" => Some(ActChord),
+        "hold" => Some(ActHold),
+        "tap" => Some(ActTap),
+        "axis_move_x" => Some(AxisMoveX),
+        "axis_look_x" => Some(AxisLookX),
+        "axis_scroll_y" => Some(AxisScrollY),
+        _ => None,
+    }
+}
+
+fn key_from_slot(idx: u64) -> gfx_core.input.KeyCode noalloc {
+    match idx % 4u64 {
+        0u64 => Space,
+        1u64 => Enter,
+        2u64 => Shift,
+        _ => Extra(4u8),
+    }
+}
+
+fn btn_from_slot(idx: u64) -> gfx_core.input.MouseButton noalloc {
+    match idx % 3u64 {
+        0u64 => Left,
+        1u64 => Right,
+        _ => Extra(5u8),
+    }
+}
+
+fn default_test_map() -> action.ActionMap[TestAction] {
+    let mut m: action.ActionMap[TestAction] = action.new_map()
+    action.bind_key(mut m, ActPrimary, 0u16, Space)
+    action.bind_mouse(mut m, ActPrimary, 1u16, Left)
+    action.bind_key(mut m, ActSecondary, 0u16, Enter)
+    let mut chord_srcs: List[action.InputSource] = list.new()
+    list.push(mut chord_srcs, Key(code: Control))
+    list.push(mut chord_srcs, Key(code: Extra(6u8)))
+    action.bind_chord(mut m, ActChord, 0u16, take chord_srcs, Press)
+    action.bind_hold(mut m, ActHold, 0u16, Key(code: Shift), 3u32)
+    action.bind_tap(mut m, ActTap, 0u16, Key(code: Tab), 2u32)
+    action.bind_axis(
+        mut m,
+        AxisMoveX,
+        0u16,
+        DigitalPair(negative: Key(code: ArrowLeft), positive: Key(code: ArrowRight)),
+    )
+    action.bind_axis(mut m, AxisLookX, 0u16, MouseDeltaX(scale_milli: 500i32))
+    action.bind_axis(mut m, AxisScrollY, 0u16, WheelY(scale_milli: 250i32))
+    m
+}
+
+@test
+fn press_release_and_edge_laws() -> Result[(), String] {
+    let gen = std.prop.list_of(std.prop.u64_in(0u64, 31u64), 1u64, 48u64)
+    let mut cfg = std.prop.config()
+    cfg.cases = 128u64
+    cfg.seed = 20261228u64
+    let outcome = std.prop.search(
+        cfg,
+        gen,
+        fn(ops: List[u64]) -> Result[(), String] {
+            let mut st = state.new()
+            let mut m_held_k: Inline[bool, 4] = [false; 4]
+            let mut m_press_k: Inline[bool, 4] = [false; 4]
+            let mut m_rel_k: Inline[bool, 4] = [false; 4]
+            let mut m_held_b: Inline[bool, 3] = [false; 3]
+            let mut m_press_b: Inline[bool, 3] = [false; 3]
+            let mut m_rel_b: Inline[bool, 3] = [false; 3]
+            let mut m_focused = true
+            let mut m_has_pos = false
+            let mut m_x = 0i32
+            let mut m_y = 0i32
+            let mut m_dx = 0i32
+            let mut m_dy = 0i32
+            let mut m_wx = 0i32
+            let mut m_wy = 0i32
+            for op in ops {
+                let kind = op % 9u64
+                if kind == 0u64 {
+                    state.begin_tick(mut st)
+                    m_press_k = [false; 4]
+                    m_rel_k = [false; 4]
+                    m_press_b = [false; 3]
+                    m_rel_b = [false; 3]
+                    m_dx = 0i32
+                    m_dy = 0i32
+                    m_wx = 0i32
+                    m_wy = 0i32
+                } else if kind == 1u64 || kind == 2u64 {
+                    let slot = (op / 9u64) % 4u64
+                    let repeat = kind == 2u64
+                    state.apply_event(mut st, KeyDown(code: key_from_slot(slot), repeat: repeat))
+                    if m_focused && !m_held_k[slot] {
+                        m_held_k[slot] = true
+                        if !repeat {
+                            m_press_k[slot] = true
+                        }
+                    }
+                } else if kind == 3u64 {
+                    let slot = (op / 9u64) % 4u64
+                    state.apply_event(mut st, KeyUp(code: key_from_slot(slot)))
+                    if m_held_k[slot] {
+                        m_held_k[slot] = false
+                        m_rel_k[slot] = true
+                    }
+                } else if kind == 4u64 {
+                    let slot = (op / 9u64) % 3u64
+                    state.apply_event(mut st, MouseDown(button: btn_from_slot(slot)))
+                    if m_focused && !m_held_b[slot] {
+                        m_held_b[slot] = true
+                        m_press_b[slot] = true
+                    }
+                } else if kind == 5u64 {
+                    let slot = (op / 9u64) % 3u64
+                    state.apply_event(mut st, MouseUp(button: btn_from_slot(slot)))
+                    if m_held_b[slot] {
+                        m_held_b[slot] = false
+                        m_rel_b[slot] = true
+                    }
+                } else if kind == 6u64 {
+                    let nx: i32 = int.truncate(op * 7u64)
+                    let ny: i32 = int.truncate(op * 3u64)
+                    state.apply_event(mut st, MouseMove(x: nx, y: ny))
+                    if m_focused {
+                        if m_has_pos {
+                            m_dx += nx - m_x
+                            m_dy += ny - m_y
+                        }
+                        m_x = nx
+                        m_y = ny
+                        m_has_pos = true
+                    }
+                } else if kind == 7u64 {
+                    let wx: i32 = int.truncate(op % 5u64) - 2i32
+                    let wy: i32 = 1i32 - int.truncate(op % 3u64)
+                    state.apply_event(mut st, Wheel(x: wx, y: wy))
+                    if m_focused {
+                        m_wx += wx
+                        m_wy += wy
+                    }
+                } else {
+                    let foc = (op / 9u64) % 2u64 == 0u64
+                    state.apply_event(mut st, Focus(focused: foc))
+                    if foc {
+                        m_focused = true
+                    } else {
+                        m_focused = false
+                        for i in 0u64 .. 4u64 {
+                            if m_held_k[i] {
+                                m_rel_k[i] = true
+                                m_held_k[i] = false
+                            }
+                            m_press_k[i] = false
+                        }
+                        for i in 0u64 .. 3u64 {
+                            if m_held_b[i] {
+                                m_rel_b[i] = true
+                                m_held_b[i] = false
+                            }
+                            m_press_b[i] = false
+                        }
+                        m_has_pos = false
+                        m_dx = 0i32
+                        m_dy = 0i32
+                        m_wx = 0i32
+                        m_wy = 0i32
+                    }
+                }
+                if state.is_focused(st) != m_focused {
+                    return Error("focus mismatch")
+                }
+                for i in 0u64 .. 4u64 {
+                    let k = key_from_slot(i)
+                    if state.is_key_held(st, k) != m_held_k[i]
+                        || state.is_key_pressed(st, k) != m_press_k[i]
+                        || state.is_key_released(st, k) != m_rel_k[i] {
+                        return Error("key state mismatch")
+                    }
+                }
+                for i in 0u64 .. 3u64 {
+                    let b = btn_from_slot(i)
+                    if state.is_mouse_held(st, b) != m_held_b[i]
+                        || state.is_mouse_pressed(st, b) != m_press_b[i]
+                        || state.is_mouse_released(st, b) != m_rel_b[i] {
+                        return Error("mouse state mismatch")
+                    }
+                }
+                let (dx, dy) = state.mouse_delta(st)
+                let (wx, wy) = state.wheel_delta(st)
+                if dx != m_dx || dy != m_dy || wx != m_wx || wy != m_wy {
+                    return Error("delta mismatch")
+                }
+            }
+            Ok(())
+        },
+    )
+    match outcome {
+        Passed(_) => (),
+        GaveUp(_, _) | Falsified(_) => return Error("press/release model mismatch"),
+    }
+    let mut extreme = state.new()
+    state.apply_event(mut extreme, MouseMove(x: -2000000000i32, y: 2000000000i32))
+    state.apply_event(mut extreme, MouseMove(x: 2000000000i32, y: -2000000000i32))
+    let (edx, edy) = state.mouse_delta(extreme)
+    if edx != 2147483647i32 || edy != -2147483648i32 {
+        return Error("mouse delta did not saturate")
+    }
+    Ok(())
+}
+
+@test
+fn focus_loss_reset_laws() -> Result[(), String] {
+    let map = default_test_map()
+    let mut sess = option.unwrap(session.new::[TestAction](8u64))
+
+    let mut t1: List[replay.RecordedEvent] = list.new()
+    list.push(mut t1, Physical(event: KeyDown(code: Space, repeat: false)))
+    list.push(mut t1, Physical(event: MouseDown(button: Left)))
+    list.push(mut t1, Physical(event: KeyDown(code: Control, repeat: false)))
+    list.push(mut t1, Physical(event: KeyDown(code: Extra(6u8), repeat: false)))
+    list.push(mut t1, Physical(event: KeyDown(code: Shift, repeat: false)))
+    list.push(mut t1, Physical(event: KeyDown(code: Tab, repeat: false)))
+    list.push(mut t1, Physical(event: MouseMove(x: 100i32, y: 200i32)))
+    list.push(mut t1, Physical(event: MouseMove(x: 120i32, y: 190i32)))
+    list.push(mut t1, Physical(event: Wheel(x: 2i32, y: -3i32)))
+    list.push(mut t1, Physical(event: Text(value: string.from("abc"))))
+    let f1 = session.step(mut sess, map, 1u64, t1)
+    if !action.is_held(f1, ActPrimary)
+        || !action.is_held(f1, ActChord)
+        || action.is_triggered(f1, ActHold)
+        || action.is_triggered(f1, ActTap)
+        || buffer.len(sess.buffer) == 0u64 {
+        return Error("initial state before focus loss")
+    }
+
+    let mut t2: List[replay.RecordedEvent] = list.new()
+    list.push(mut t2, Physical(event: KeyDown(code: Enter, repeat: false)))
+    list.push(mut t2, RawMouseDelta(dx: 50i32, dy: -40i32))
+    list.push(mut t2, Physical(event: Focus(focused: false)))
+    list.push(mut t2, Physical(event: KeyDown(code: Space, repeat: false)))
+    let f2 = session.step(mut sess, map, 2u64, t2)
+    if state.is_focused(sess.state)
+        || !state.did_lose_focus(sess.state)
+        || state.held_key_count(sess.state) != 0u64
+        || state.held_mouse_count(sess.state) != 0u64
+        || state.is_key_pressed(sess.state, Enter)
+        || !state.is_key_released(sess.state, Space)
+        || !state.is_mouse_released(sess.state, Left)
+        || state.mouse_delta(sess.state) != (0i32, 0i32)
+        || state.wheel_delta(sess.state) != (0i32, 0i32)
+        || option.is_some(state.mouse_pos(sess.state))
+        || state.text_count(sess.state) != 0u64
+        || action.is_held(f2, ActPrimary)
+        || action.is_held(f2, ActChord)
+        || !action.is_released(f2, ActPrimary)
+        || !action.is_released(f2, ActChord)
+        || action.is_triggered(f2, ActTap)
+        || action.is_triggered(f2, ActHold)
+        || action.is_triggered(f2, ActSecondary)
+        || !buffer.is_empty(sess.buffer) {
+        return Error("focus loss did not reset state and cancel pending triggers")
+    }
+
+    let mut t3: List[replay.RecordedEvent] = list.new()
+    list.push(mut t3, Physical(event: Focus(focused: true)))
+    list.push(mut t3, Physical(event: MouseMove(x: 900i32, y: 800i32)))
+    let _ = session.step(mut sess, map, 3u64, t3)
+    if !state.is_focused(sess.state) || state.mouse_delta(sess.state) != (0i32, 0i32) {
+        return Error("focus regain caused spurious pointer jump")
+    }
+
+    let mut t4: List[replay.RecordedEvent] = list.new()
+    list.push(mut t4, Physical(event: MouseMove(x: 912i32, y: 795i32)))
+    let f4 = session.step(mut sess, map, 4u64, t4)
+    if state.mouse_delta(sess.state) != (12i32, -5i32)
+        || action.axis_milli(f4, AxisLookX) != 6000i32 {
+        return Error("pointer delta after focus regain")
+    }
+    Ok(())
+}
+
+@test
+fn action_map_chord_hold_tap_axis_rebind_laws() -> Result[(), String] {
+    let mut map = default_test_map()
+    let mut st = state.new()
+    let mut tracker = action.new_tracker()
+
+    state.begin_tick_at(mut st, 1u64)
+    state.apply_event(mut st, KeyDown(code: Space, repeat: false))
+    state.apply_event(mut st, MouseDown(button: Left))
+    let f1 = action.evaluate(map, mut tracker, st)
+    if !action.is_held(f1, ActPrimary) || !action.is_triggered(f1, ActPrimary) {
+        return Error("dual binding press")
+    }
+
+    state.begin_tick_at(mut st, 2u64)
+    state.apply_event(mut st, KeyUp(code: Space))
+    let f2 = action.evaluate(map, mut tracker, st)
+    if !action.is_held(f2, ActPrimary) || action.is_released(f2, ActPrimary) {
+        return Error("releasing one slot prematurely released action")
+    }
+
+    state.begin_tick_at(mut st, 3u64)
+    state.apply_event(mut st, MouseUp(button: Left))
+    let f3 = action.evaluate(map, mut tracker, st)
+    if action.is_held(f3, ActPrimary) || !action.is_released(f3, ActPrimary) {
+        return Error("releasing final slot did not release action")
+    }
+
+    state.begin_tick_at(mut st, 4u64)
+    state.apply_event(mut st, KeyDown(code: Control, repeat: false))
+    let f4 = action.evaluate(map, mut tracker, st)
+    if action.is_held(f4, ActChord) || action.is_triggered(f4, ActChord) {
+        return Error("partial chord triggered")
+    }
+
+    state.begin_tick_at(mut st, 5u64)
+    state.apply_event(mut st, KeyDown(code: Extra(6u8), repeat: false))
+    let f5 = action.evaluate(map, mut tracker, st)
+    if !action.is_held(f5, ActChord) || !action.is_triggered(f5, ActChord) {
+        return Error("completed chord did not trigger")
+    }
+
+    state.begin_tick_at(mut st, 6u64)
+    state.apply_event(mut st, KeyUp(code: Control))
+    let f6 = action.evaluate(map, mut tracker, st)
+    if action.is_held(f6, ActChord) || !action.is_released(f6, ActChord) {
+        return Error("chord release failed")
+    }
+    state.begin_tick_at(mut st, 7u64)
+    state.apply_event(mut st, KeyUp(code: Extra(6u8)))
+    let _ = action.evaluate(map, mut tracker, st)
+
+    state.begin_tick_at(mut st, 8u64)
+    state.apply_event(mut st, KeyDown(code: Shift, repeat: false))
+    let fh1 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 9u64)
+    let fh2 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 10u64)
+    let fh3 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 11u64)
+    let fh4 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 12u64)
+    state.apply_event(mut st, KeyUp(code: Shift))
+    let fh5 = action.evaluate(map, mut tracker, st)
+    if action.is_triggered(fh1, ActHold)
+        || action.is_held(fh1, ActHold)
+        || action.is_triggered(fh2, ActHold)
+        || !action.is_triggered(fh3, ActHold)
+        || !action.is_held(fh3, ActHold)
+        || action.is_triggered(fh4, ActHold)
+        || !action.is_held(fh4, ActHold)
+        || action.is_held(fh5, ActHold)
+        || !action.is_released(fh5, ActHold) {
+        return Error("hold trigger timing violation")
+    }
+
+    state.begin_tick_at(mut st, 13u64)
+    state.apply_event(mut st, KeyDown(code: Tab, repeat: false))
+    state.apply_event(mut st, KeyUp(code: Tab))
+    let ft_sub = action.evaluate(map, mut tracker, st)
+    if !action.is_triggered(ft_sub, ActTap) {
+        return Error("subtick tap missed")
+    }
+
+    state.begin_tick_at(mut st, 14u64)
+    state.apply_event(mut st, KeyDown(code: Tab, repeat: false))
+    let ft1 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 15u64)
+    let ft2 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 16u64)
+    state.apply_event(mut st, KeyUp(code: Tab))
+    let ft3 = action.evaluate(map, mut tracker, st)
+    if action.is_triggered(ft1, ActTap)
+        || action.is_triggered(ft2, ActTap)
+        || !action.is_triggered(ft3, ActTap) {
+        return Error("2-tick tap should trigger on release")
+    }
+
+    state.begin_tick_at(mut st, 17u64)
+    state.apply_event(mut st, KeyDown(code: Tab, repeat: false))
+    let _ = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 18u64)
+    let _ = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 19u64)
+    let _ = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 20u64)
+    state.apply_event(mut st, KeyUp(code: Tab))
+    let ft_late = action.evaluate(map, mut tracker, st)
+    if action.is_triggered(ft_late, ActTap) {
+        return Error("overdue tap triggered")
+    }
+
+    state.begin_tick_at(mut st, 21u64)
+    state.apply_event(mut st, KeyDown(code: ArrowRight, repeat: false))
+    state.apply_event(mut st, Wheel(x: 0i32, y: 4i32))
+    let fa1 = action.evaluate(map, mut tracker, st)
+    state.begin_tick_at(mut st, 22u64)
+    state.apply_event(mut st, KeyDown(code: ArrowLeft, repeat: false))
+    let fa2 = action.evaluate(map, mut tracker, st)
+    if action.axis_milli(fa1, AxisMoveX) != 1000i32
+        || action.axis_milli(fa1, AxisScrollY) != 1000i32
+        || action.axis_milli(fa2, AxisMoveX) != 0i32
+        || action.apply_axis_tuning(120i32, 1500i32, 150i32, false) != 0i32
+        || action.apply_axis_tuning(200i32, 1500i32, 150i32, true) != -300i32 {
+        return Error("axis evaluation or tuning violation")
+    }
+
+    let prev = action.rebind(
+        mut map,
+        ActSecondary,
+        0u16,
+        Digital(source: Key(code: Backspace), trigger: Press),
+    )
+    if option.is_none(prev) {
+        return Error("rebind lost previous binding")
+    }
+    let evicted = action.rebind_exclusive(
+        mut map,
+        ActSecondary,
+        0u16,
+        Digital(source: Key(code: Space), trigger: Press),
+    )
+    if list.len(evicted) != 1u64 || evicted[0] != (ActPrimary, 0u16) {
+        return Error("rebind_exclusive did not evict conflicting binding")
+    }
+    state.reset(mut st)
+    action.reset_tracker(mut tracker)
+    state.begin_tick_at(mut st, 1u64)
+    state.apply_event(mut st, KeyDown(code: Space, repeat: false))
+    let freb = action.evaluate(map, mut tracker, st)
+    if action.is_triggered(freb, ActPrimary) || !action.is_triggered(freb, ActSecondary) {
+        return Error("rebind did not take effect")
+    }
+    Ok(())
+}
+
+@test
+fn action_buffer_laws() -> Result[(), String] {
+    if option.is_some(buffer.new::[TestAction](0u64)) {
+        return Error("zero capacity buffer must be refused")
+    }
+    let gen = std.prop.pair(
+        std.prop.u64_in(1u64, 6u64),
+        std.prop.list_of(
+            std.prop.pair(std.prop.u64_in(0u64, 2u64), std.prop.u64_in(0u64, 4u64)),
+            1u64,
+            24u64,
+        ),
+    )
+    let mut cfg = std.prop.config()
+    cfg.cases = 96u64
+    cfg.seed = 991177u64
+    let outcome = std.prop.search(
+        cfg,
+        gen,
+        fn(tc: (u64, List[(u64, u64)])) -> Result[(), String] {
+            let (cap, items) = tc
+            let mut buf = option.unwrap(buffer.new::[u64](cap))
+            let mut model_ticks: List[(u64, u64)] = list.new()
+            let mut tick: u64 = 1u64
+            for (act, dt) in items {
+                tick += dt
+                buffer.push(mut buf, act, tick)
+                if list.len(model_ticks) >= cap {
+                    let _ = std.list.remove(mut model_ticks, 0u64)
+                }
+                list.push(mut model_ticks, (act, tick))
+                if buffer.len(buf) > cap || buffer.len(buf) != list.len(model_ticks) {
+                    return Error("buffer capacity/len mismatch")
+                }
+            }
+            let query_tick = tick + 2u64
+            let window = 4u64
+            for act in 0u64 .. 3u64 {
+                let mut expected: Option[u64] = None
+                for i in 0u64 .. list.len(model_ticks) {
+                    let (ma, mt) = model_ticks[i]
+                    if ma == act && mt <= query_tick && query_tick - mt <= window {
+                        expected = Some(mt)
+                        let _ = std.list.remove(mut model_ticks, i)
+                        break
+                    }
+                }
+                let got = buffer.consume(mut buf, act, query_tick, window)
+                if got != expected {
+                    return Error("buffer consume mismatch")
+                }
+            }
+            Ok(())
+        },
+    )
+    match outcome {
+        Passed(_) => (),
+        GaveUp(_, _) | Falsified(_) => return Error("buffer property law failed"),
+    }
+
+    let mut b = option.unwrap(buffer.new::[TestAction](4u64))
+    buffer.push(mut b, ActPrimary, 10u64)
+    buffer.push(mut b, ActPrimary, 12u64)
+    buffer.push(mut b, ActSecondary, 15u64)
+    if buffer.has_buffered(b, ActPrimary, 9u64, 5u64)
+        || !buffer.has_buffered(b, ActPrimary, 10u64, 0u64)
+        || !buffer.has_buffered(b, ActPrimary, 14u64, 4u64)
+        || buffer.has_buffered(b, ActPrimary, 17u64, 4u64) {
+        return Error("window boundary law failed")
+    }
+    if buffer.consume(mut b, ActPrimary, 14u64, 4u64) != Some(10u64)
+        || buffer.consume(mut b, ActPrimary, 14u64, 4u64) != Some(12u64)
+        || buffer.consume(mut b, ActPrimary, 14u64, 4u64) != None {
+        return Error("single/FIFO consumption law failed")
+    }
+    buffer.push(mut b, ActPrimary, 12u64)
+    buffer.push(mut b, ActPrimary, 20u64)
+    buffer.truncate_after(mut b, 15u64)
+    if buffer.len(b) != 2u64 || buffer.has_buffered(b, ActPrimary, 20u64, 1u64) {
+        return Error("truncate_after rollback law failed")
+    }
+    buffer.prune_before(mut b, 13u64)
+    if buffer.len(b) != 1u64 || !buffer.has_buffered(b, ActSecondary, 16u64, 2u64) {
+        return Error("prune_before law failed")
+    }
+    Ok(())
+}
+
+@test
+fn settings_round_trip_laws() -> Result[(), String] {
+    let keys: List[
+        gfx_core.input.KeyCode,
+    ] = [
+        Unknown,
+        Escape,
+        Enter,
+        Tab,
+        Backspace,
+        Insert,
+        Delete,
+        ArrowLeft,
+        ArrowRight,
+        ArrowUp,
+        ArrowDown,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Shift,
+        Control,
+        Alt,
+        Meta,
+        Space,
+        Function(1u8),
+        Function(12u8),
+        Extra(0u8),
+        Extra(4u8),
+        Extra(255u8),
+    ]
+    for k in keys {
+        let encoded = settings.encode_key_code(k)
+        if settings.decode_key_code(encoded) != Some(k) {
+            return Error("key code round trip failed")
+        }
+    }
+    let buttons: List[
+        gfx_core.input.MouseButton,
+    ] = [Left, Right, Middle, Back, Forward, Extra(0u8), Extra(5u8), Extra(255u8)]
+    for b in buttons {
+        let encoded = settings.encode_mouse_button(b)
+        if settings.decode_mouse_button(encoded) != Some(b) {
+            return Error("mouse button round trip failed")
+        }
+    }
+
+    let orig_map = default_test_map()
+    let mut s = settings.default_settings()
+    s.sensitivity_x_milli = 1350i32
+    s.sensitivity_y_milli = 875i32
+    s.invert_x = false
+    s.invert_y = true
+    s.deadzone_milli = 125i32
+    s.hold_threshold_ticks = 10u32
+    s.tap_window_ticks = 5u32
+    s.buffer_window_ticks = 7u32
+    s.bindings = settings.export_bindings(orig_map, test_action_name)
+
+    let Ok(json_text) = settings.encode_json(s) else {
+        return Error("settings encode_json failed")
+    }
+    let Ok(decoded) = settings.decode_json(json_text) else {
+        return Error("settings decode_json failed")
+    }
+    if !settings.settings_eq(s, decoded) {
+        return Error("settings round trip inequality")
+    }
+    let Ok(reimported) = settings.import_bindings(decoded.bindings, parse_test_action) else {
+        return Error("settings import_bindings failed")
+    }
+    let mut st = state.new()
+    state.begin_tick_at(mut st, 1u64)
+    state.apply_event(mut st, KeyDown(code: Control, repeat: false))
+    state.apply_event(mut st, KeyDown(code: Extra(6u8), repeat: false))
+    state.apply_event(mut st, KeyDown(code: ArrowRight, repeat: false))
+    state.apply_mouse_delta(mut st, 6i32, 0i32)
+    let mut tr1 = action.new_tracker()
+    let mut tr2 = action.new_tracker()
+    let f1 = action.evaluate(orig_map, mut tr1, st)
+    let f2 = action.evaluate(reimported, mut tr2, st)
+    if action.is_triggered(f1, ActChord) != action.is_triggered(f2, ActChord)
+        || action.axis_milli(f1, AxisMoveX) != action.axis_milli(f2, AxisMoveX)
+        || action.axis_milli(f1, AxisLookX) != action.axis_milli(f2, AxisLookX) {
+        return Error("reimported ActionMap diverged")
+    }
+
+    if let Ok(_) = settings.decode_json("{not json") {
+        return Error("malformed JSON accepted")
+    }
+    let mut bad_ver = settings.default_settings()
+    bad_ver.version = 99u32
+    if settings.encode_json(bad_ver) != Error(UnsupportedVersion) {
+        return Error("bad version accepted")
+    }
+    let mut bad_dz = settings.default_settings()
+    bad_dz.deadzone_milli = 1001i32
+    if settings.encode_json(bad_dz) != Error(InvalidField) {
+        return Error("out-of-range deadzone accepted")
+    }
+    if settings.decode_key_code("Extra:256") != None
+        || settings.decode_mouse_button("Extra:999") != None {
+        return Error("overflowing code accepted")
+    }
+    let mut bad_chord: List[settings.NamedBinding] = list.new()
+    list.push(
+        mut bad_chord,
+        settings.NamedBinding(
+            action: string.from("chord"),
+            slot: 0u16,
+            kind: Chord(sources: list.new(), trigger: Press),
+        ),
+    )
+    if let Ok(_) = settings.import_bindings(bad_chord, parse_test_action) {
+        return Error("empty chord accepted")
+    }
+    Ok(())
+}
+
+type SimWorldState: key + cross {
+    pos_x: i64,
+    look_x: i64,
+    scroll_y: i64,
+    primary_count: u64,
+    chord_count: u64,
+    hold_count: u64,
+    tap_count: u64,
+    buffered_consumes: u64,
+    focus_losses: u64,
+}
+
+fn empty_world_state() -> SimWorldState noalloc {
+    SimWorldState(
+        pos_x: 0i64,
+        look_x: 0i64,
+        scroll_y: 0i64,
+        primary_count: 0u64,
+        chord_count: 0u64,
+        hold_count: 0u64,
+        tap_count: 0u64,
+        buffered_consumes: 0u64,
+        focus_losses: 0u64,
+    )
+}
+
+fn step_consumer(
+    mut ws: SimWorldState,
+    mut sess: session.InputSession[TestAction],
+    map: action.ActionMap[TestAction],
+    tick: u64,
+    events: List[replay.RecordedEvent],
+) {
+    let frame = session.step(mut sess, map, tick, events)
+    if state.did_lose_focus(sess.state) {
+        ws.focus_losses += 1u64
+    }
+    ws.pos_x += int.widen(action.axis_milli(frame, AxisMoveX))
+    ws.look_x += int.widen(action.axis_milli(frame, AxisLookX))
+    ws.scroll_y += int.widen(action.axis_milli(frame, AxisScrollY))
+    if action.is_triggered(frame, ActPrimary) {
+        ws.primary_count += 1u64
+    }
+    if action.is_triggered(frame, ActChord) {
+        ws.chord_count += 1u64
+    }
+    if action.is_triggered(frame, ActHold) {
+        ws.hold_count += 1u64
+    }
+    if action.is_triggered(frame, ActTap) {
+        ws.tap_count += 1u64
+    }
+    if tick % 3u64 == 0u64 {
+        if option.is_some(buffer.consume(mut sess.buffer, ActPrimary, tick, 4u64)) {
+            ws.buffered_consumes += 1u64
+        }
+    }
+}
+
+fn generate_tick_events(mut plan: std.sim.world.Plan, tick: u64) -> List[replay.RecordedEvent] {
+    let mut evs: List[replay.RecordedEvent] = list.new()
+    if tick == 18u64 {
+        list.push(mut evs, Physical(event: Focus(focused: false)))
+        return evs
+    }
+    if tick == 20u64 {
+        list.push(mut evs, Physical(event: Focus(focused: true)))
+    }
+    let choice = std.sim.world.pick(mut plan, 8u64)
+    match choice {
+        0u64 => list.push(mut evs, Physical(event: KeyDown(code: Space, repeat: false))),
+        1u64 => list.push(mut evs, Physical(event: KeyUp(code: Space))),
+        2u64 => {
+            list.push(mut evs, Physical(event: KeyDown(code: Control, repeat: false)))
+            list.push(mut evs, Physical(event: KeyDown(code: Extra(6u8), repeat: false)))
+        },
+        3u64 => {
+            list.push(mut evs, Physical(event: KeyUp(code: Extra(6u8))))
+            list.push(mut evs, Physical(event: KeyUp(code: Control)))
+        },
+        4u64 => list.push(mut evs, Physical(event: KeyDown(code: Shift, repeat: false))),
+        5u64 => list.push(mut evs, Physical(event: KeyUp(code: Shift))),
+        6u64 => {
+            list.push(mut evs, Physical(event: KeyDown(code: Tab, repeat: false)))
+            list.push(mut evs, Physical(event: KeyUp(code: Tab)))
+        },
+        _ => {
+            list.push(mut evs, Physical(event: KeyDown(code: ArrowRight, repeat: false)))
+            list.push(mut evs, Physical(event: Wheel(x: 0i32, y: 2i32)))
+        },
+    }
+    let dx_pick = std.sim.world.pick(mut plan, 11u64)
+    let dx: i32 = int.truncate(dx_pick) - 5i32
+    if dx != 0i32 {
+        list.push(mut evs, RawMouseDelta(dx: dx, dy: 0i32))
+    }
+    evs
+}
+
+fn drive_sim_clock(take w: std.sim.world.World) waits {
+    let mut world = take w
+    std.sim.world.run(mut world)
+}
+
+@test
+fn capture_replay_rollback_and_sim_laws(tasks: Tasks) -> Result[(), String] waits {
+    let map = default_test_map()
+    let total_ticks: u64 = 48u64
+    let tick_ns: u64 = 16666667u64
+
+    let mut rec = option.unwrap(replay.recorder_new(1024u64, 64u64))
+    let mut gen_plan = std.sim.world.plan(77712345u64)
+    for tick in 1u64 .. total_ticks + 1u64 {
+        let evs = generate_tick_events(mut gen_plan, tick)
+        if let Error(_) = replay.record_tick(mut rec, tick, evs) {
+            return Error("record_tick failed")
+        }
+    }
+    let captured = replay.finish_capture(take rec)
+    let limits = replay.default_limits()
+    let Ok(wire_a) = replay.encode_capture(captured, limits) else {
+        return Error("encode_capture failed")
+    }
+    let Ok(wire_b) = replay.encode_capture(captured, limits) else {
+        return Error("second encode_capture failed")
+    }
+    if wire_a != wire_b {
+        return Error("capture encoding is non-deterministic")
+    }
+    let Ok(decoded) = replay.decode_capture(wire_a, limits) else {
+        return Error("decode_capture failed")
+    }
+
+    if let Ok(_) = replay.decode_capture(b"BAD!", limits) {
+        return Error("bad magic accepted")
+    }
+    let mut with_trailing: Bytes = list.with_capacity(list.len(wire_a) + 1u64)
+    for b in wire_a {
+        list.push(mut with_trailing, b)
+    }
+    list.push(mut with_trailing, 0xffu8)
+    if let Error(TrailingBytes) = replay.decode_capture(with_trailing, limits) {} else {
+        return Error("trailing bytes not rejected")
+    }
+
+    let mut linear_ws = empty_world_state()
+    let mut linear_sess = option.unwrap(session.new::[TestAction](16u64))
+    let mut provider = replay.provider_from_capture(replay.clone_capture(decoded))
+    for tick in 1u64 .. total_ticks + 1u64 {
+        let evs = replay.poll_tick(mut provider, tick)
+        step_consumer(mut linear_ws, mut linear_sess, map, tick, evs)
+    }
+
+    let mut rb_ws = empty_world_state()
+    let mut rb_sess = option.unwrap(session.new::[TestAction](16u64))
+    let mut rep = replay.replayer_new(replay.clone_capture(decoded))
+    let mut tick: u64 = 1u64
+    let mut rollbacks_done: u64 = 0u64
+    while tick <= total_ticks {
+        if tick == 10u64 || tick == 24u64 || tick == 36u64 {
+            let snap_ws = rb_ws
+            let snap_sess = session.checkpoint(rb_sess)
+            let mut wrong_evs: List[replay.RecordedEvent] = list.new()
+            list.push(mut wrong_evs, Physical(event: KeyDown(code: Space, repeat: false)))
+            list.push(mut wrong_evs, RawMouseDelta(dx: 99i32, dy: -50i32))
+            for k in 0u64 .. 4u64 {
+                step_consumer(mut rb_ws, mut rb_sess, map, tick + k, wrong_evs)
+            }
+            rb_ws = snap_ws
+            session.rollback(mut rb_sess, snap_sess)
+            replay.seek(mut rep, tick)
+            rollbacks_done += 1u64
+        }
+        let evs = replay.events_for_tick(mut rep, tick)
+        step_consumer(mut rb_ws, mut rb_sess, map, tick, evs)
+        tick += 1u64
+    }
+
+    let (take sim_world, sim_clock) = std.sim.world.new(77712345u64, 0u64, 0u64)
+    let driver = task.spawn(tasks, bytes 65536, take sim_world, drive_sim_clock)
+    let mut sim_ws = empty_world_state()
+    let mut sim_sess = option.unwrap(session.new::[TestAction](16u64))
+    let mut sim_provider = replay.provider_from_capture(take decoded)
+    let mut sim_tick: u64 = 0u64
+    let deadline = total_ticks * tick_ns
+    std.sim.run_until(
+        sim_clock,
+        deadline,
+        fn(now: u64) waits {
+            sim_tick += 1u64
+            let evs = replay.poll_tick(mut sim_provider, sim_tick)
+            step_consumer(mut sim_ws, mut sim_sess, map, sim_tick, evs)
+            host.sleep_until(sim_clock, now + tick_ns)
+        },
+    )
+    std.task.value(take driver)
+
+    if rollbacks_done != 3u64
+        || sim_tick != total_ticks
+        || linear_ws != rb_ws
+        || linear_ws != sim_ws
+        || !state.state_eq(linear_sess.state, rb_sess.state)
+        || !state.state_eq(linear_sess.state, sim_sess.state)
+        || !action.tracker_eq(linear_sess.tracker, rb_sess.tracker)
+        || !action.tracker_eq(linear_sess.tracker, sim_sess.tracker)
+        || buffer.len(linear_sess.buffer) != buffer.len(rb_sess.buffer)
+        || buffer.len(linear_sess.buffer) != buffer.len(sim_sess.buffer)
+        || linear_ws.focus_losses != 1u64
+        || linear_ws.primary_count == 0u64 {
+        return Error("linear, rollback, and std.sim replay diverged")
+    }
+    Ok(())
+}

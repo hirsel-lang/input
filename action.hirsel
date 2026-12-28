@@ -1,0 +1,745 @@
+pub type InputSource: key + cross =
+    Key(code: gfx_core.input.KeyCode)
+    | Mouse(button: gfx_core.input.MouseButton)
+    | WheelPositiveY
+    | WheelNegativeY
+    | WheelPositiveX
+    | WheelNegativeX
+
+pub type AxisSource: key + cross =
+    DigitalPair(negative: InputSource, positive: InputSource)
+    | MouseDeltaX(scale_milli: i32)
+    | MouseDeltaY(scale_milli: i32)
+    | WheelX(scale_milli: i32)
+    | WheelY(scale_milli: i32)
+
+pub type Trigger: key + cross = Press | Release | Hold(min_ticks: u32) | Tap(max_ticks: u32)
+
+pub type BindingKind =
+    Digital(source: InputSource, trigger: Trigger)
+    | Chord(sources: List[InputSource], trigger: Trigger)
+    | Axis(source: AxisSource)
+
+pub type Binding[A] {
+    action: A,
+    slot: u16,
+    kind: BindingKind,
+}
+
+pub type ActionMap[A] {
+    bindings: List[Binding[A]],
+}
+
+pub type SlotRuntime: key + cross {
+    was_down: bool,
+    down_ticks: u32,
+    hold_fired: bool,
+    was_active: bool,
+}
+
+pub type ActionTracker {
+    slots: List[SlotRuntime],
+}
+
+pub type ActionEntry[A] {
+    action: A,
+    held: bool,
+    pressed: bool,
+    released: bool,
+    triggered: bool,
+    axis_milli: i32,
+}
+
+pub type ActionFrame[A] {
+    tick: u64,
+    entries: List[ActionEntry[A]],
+}
+
+pub fn new_map[A]() -> ActionMap[A] {
+    ActionMap(bindings: list.new())
+}
+
+pub fn new_tracker() -> ActionTracker {
+    ActionTracker(slots: list.new())
+}
+
+pub fn reset_tracker(mut tracker: ActionTracker) {
+    let n = list.len(tracker.slots)
+    for i in 0u64 .. n {
+        tracker.slots[
+            i
+        ] = SlotRuntime(was_down: false, down_ticks: 0u32, hold_fired: false, was_active: false)
+    }
+}
+
+pub fn clone_tracker(tracker: ActionTracker) -> ActionTracker {
+    let mut out: List[SlotRuntime] = list.with_capacity(list.len(tracker.slots))
+    for slot in tracker.slots {
+        list.push(mut out, slot)
+    }
+    ActionTracker(slots: take out)
+}
+
+pub fn tracker_eq(a: ActionTracker, b: ActionTracker) -> bool noalloc {
+    if list.len(a.slots) != list.len(b.slots) {
+        return false
+    }
+    for i in 0u64 .. list.len(a.slots) {
+        if a.slots[i] != b.slots[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn clone_binding_kind(kind: BindingKind) -> BindingKind {
+    match kind {
+        Digital(source, trigger) => Digital(source: source, trigger: trigger),
+        Chord(sources, trigger) => {
+            let mut out: List[InputSource] = list.with_capacity(list.len(sources))
+            for s in sources {
+                list.push(mut out, s)
+            }
+            Chord(sources: take out, trigger: trigger)
+        },
+        Axis(source) => Axis(source: source),
+    }
+}
+
+pub fn binding_kind_eq(a: BindingKind, b: BindingKind) -> bool noalloc {
+    match a {
+        Digital(source: sa, trigger: ta) => match b {
+            Digital(source: sb, trigger: tb) => sa == sb && ta == tb,
+            Chord(..) | Axis(..) => false,
+        },
+        Axis(source: sa) => match b {
+            Axis(source: sb) => sa == sb,
+            Digital(..) | Chord(..) => false,
+        },
+        Chord(sources: xa, trigger: ta) => match b {
+            Chord(sources: xb, trigger: tb) => {
+                if ta != tb || list.len(xa) != list.len(xb) {
+                    return false
+                }
+                for i in 0u64 .. list.len(xa) {
+                    if xa[i] != xb[i] {
+                        return false
+                    }
+                }
+                true
+            },
+            Digital(..) | Axis(..) => false,
+        },
+    }
+}
+
+pub fn bind[A: key](mut map: ActionMap[A], take action: A, slot: u16, take kind: BindingKind) {
+    let n = list.len(map.bindings)
+    for i in 0u64 .. n {
+        if map.bindings[i].action == action && map.bindings[i].slot == slot {
+            map.bindings[i] = Binding(action: take action, slot: slot, kind: take kind)
+            return
+        }
+    }
+    list.push(mut map.bindings, Binding(action: take action, slot: slot, kind: take kind))
+}
+
+pub fn bind_key[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    code: gfx_core.input.KeyCode,
+) {
+    bind(mut map, take action, slot, Digital(source: Key(code: code), trigger: Press))
+}
+
+pub fn bind_mouse[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    button: gfx_core.input.MouseButton,
+) {
+    bind(mut map, take action, slot, Digital(source: Mouse(button: button), trigger: Press))
+}
+
+pub fn bind_chord[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    take sources: List[InputSource],
+    trigger: Trigger,
+) {
+    bind(mut map, take action, slot, Chord(sources: take sources, trigger: trigger))
+}
+
+pub fn bind_hold[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    source: InputSource,
+    min_ticks: u32,
+) {
+    bind(mut map, take action, slot, Digital(source: source, trigger: Hold(min_ticks: min_ticks)))
+}
+
+pub fn bind_tap[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    source: InputSource,
+    max_ticks: u32,
+) {
+    bind(mut map, take action, slot, Digital(source: source, trigger: Tap(max_ticks: max_ticks)))
+}
+
+pub fn bind_axis[A: key](mut map: ActionMap[A], take action: A, slot: u16, source: AxisSource) {
+    bind(mut map, take action, slot, Axis(source: source))
+}
+
+pub fn rebind[A: key](
+    mut map: ActionMap[A],
+    take action: A,
+    slot: u16,
+    take kind: BindingKind,
+) -> Option[BindingKind] {
+    let n = list.len(map.bindings)
+    for i in 0u64 .. n {
+        if map.bindings[i].action == action && map.bindings[i].slot == slot {
+            let prev = replace(mut map.bindings[i].kind, take kind)
+            return Some(take prev)
+        }
+    }
+    list.push(mut map.bindings, Binding(action: take action, slot: slot, kind: take kind))
+    None
+}
+
+pub fn rebind_exclusive[A: key + plain](
+    mut map: ActionMap[A],
+    action: A,
+    slot: u16,
+    take kind: BindingKind,
+) -> List[(A, u16)] {
+    let mut evicted: List[(A, u16)] = list.new()
+    let mut i: u64 = 0u64
+    while i < list.len(map.bindings) {
+        let same_target = map.bindings[i].action == action && map.bindings[i].slot == slot
+        if !same_target && binding_kind_eq(map.bindings[i].kind, kind) {
+            list.push(mut evicted, (map.bindings[i].action, map.bindings[i].slot))
+            let _ = std.list.remove(mut map.bindings, i)
+        } else {
+            i += 1u64
+        }
+    }
+    let _ = rebind(mut map, action, slot, take kind)
+    evicted
+}
+
+pub fn unbind[A: key](mut map: ActionMap[A], action: A, slot: u16) -> Option[BindingKind] {
+    let n = list.len(map.bindings)
+    for i in 0u64 .. n {
+        if map.bindings[i].action == action && map.bindings[i].slot == slot {
+            let removed = std.list.remove(mut map.bindings, i)
+            let Binding(kind: take kind, ..) = take removed
+            return Some(take kind)
+        }
+    }
+    None
+}
+
+pub fn unbind_action[A: key](mut map: ActionMap[A], action: A) -> u64 {
+    let mut removed: u64 = 0u64
+    let mut i: u64 = 0u64
+    while i < list.len(map.bindings) {
+        if map.bindings[i].action == action {
+            let _ = std.list.remove(mut map.bindings, i)
+            removed += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+pub fn clear_map[A](mut map: ActionMap[A]) {
+    let _ = replace(mut map.bindings, list.new())
+}
+
+pub fn binding_count[A](map: ActionMap[A]) -> u64 noalloc {
+    list.len(map.bindings)
+}
+
+pub fn bindings_for[A: key + plain](map: ActionMap[A], action: A) -> List[Binding[A]] {
+    let mut out: List[Binding[A]] = list.new()
+    for b in map.bindings {
+        if b.action == action {
+            list.push(
+                mut out,
+                Binding(action: b.action, slot: b.slot, kind: clone_binding_kind(b.kind)),
+            )
+        }
+    }
+    out
+}
+
+fn sat_add_i32(a: i32, b: i32) -> i32 noalloc {
+    let sum: i64 = int.widen(a) + int.widen(b)
+    int.truncate(order.clamp(sum, -2147483648i64, 2147483647i64))
+}
+
+fn sat_mul_i32(a: i32, b: i32) -> i32 noalloc {
+    let prod: i64 = int.widen(a) * int.widen(b)
+    int.truncate(order.clamp(prod, -2147483648i64, 2147483647i64))
+}
+
+fn sat_add_u32(a: u32, b: u32) -> u32 noalloc {
+    let sum: u64 = int.widen(a) + int.widen(b)
+    if sum > 4294967295u64 {
+        4294967295u32
+    } else {
+        int.truncate(sum)
+    }
+}
+
+fn source_held(st: state.InputState, src: InputSource) -> bool noalloc {
+    match src {
+        Key(code) => state.is_key_held(st, code),
+        Mouse(button) => state.is_mouse_held(st, button),
+        WheelPositiveY => st.wheel_y > 0i32,
+        WheelNegativeY => st.wheel_y < 0i32,
+        WheelPositiveX => st.wheel_x > 0i32,
+        WheelNegativeX => st.wheel_x < 0i32,
+    }
+}
+
+fn source_pressed(st: state.InputState, src: InputSource) -> bool noalloc {
+    match src {
+        Key(code) => state.is_key_pressed(st, code),
+        Mouse(button) => state.is_mouse_pressed(st, button),
+        WheelPositiveY => st.wheel_y > 0i32,
+        WheelNegativeY => st.wheel_y < 0i32,
+        WheelPositiveX => st.wheel_x > 0i32,
+        WheelNegativeX => st.wheel_x < 0i32,
+    }
+}
+
+fn source_released(st: state.InputState, src: InputSource) -> bool noalloc {
+    match src {
+        Key(code) => state.is_key_released(st, code),
+        Mouse(button) => state.is_mouse_released(st, button),
+        WheelPositiveY => false,
+        WheelNegativeY => false,
+        WheelPositiveX => false,
+        WheelNegativeX => false,
+    }
+}
+
+fn eval_axis_source(st: state.InputState, src: AxisSource) -> i32 noalloc {
+    match src {
+        DigitalPair(negative, positive) => {
+            let neg_on = source_held(st, negative) || source_pressed(st, negative)
+            let pos_on = source_held(st, positive) || source_pressed(st, positive)
+            let p: i32 = if pos_on {
+                1000i32
+            } else {
+                0i32
+            }
+            let n: i32 = if neg_on {
+                1000i32
+            } else {
+                0i32
+            }
+            p - n
+        },
+        MouseDeltaX(scale_milli) => sat_mul_i32(st.mouse_dx, scale_milli),
+        MouseDeltaY(scale_milli) => sat_mul_i32(st.mouse_dy, scale_milli),
+        WheelX(scale_milli) => sat_mul_i32(st.wheel_x, scale_milli),
+        WheelY(scale_milli) => sat_mul_i32(st.wheel_y, scale_milli),
+    }
+}
+
+fn sync_tracker_len(mut tracker: ActionTracker, needed: u64) {
+    while list.len(tracker.slots) < needed {
+        list.push(
+            mut tracker.slots,
+            SlotRuntime(was_down: false, down_ticks: 0u32, hold_fired: false, was_active: false),
+        )
+    }
+    while list.len(tracker.slots) > needed {
+        let last = list.len(tracker.slots) - 1u64
+        let _ = std.list.remove(mut tracker.slots, last)
+    }
+}
+
+fn merge_entry[A: key + plain](
+    mut entries: List[ActionEntry[A]],
+    action: A,
+    held: bool,
+    pressed: bool,
+    released: bool,
+    triggered: bool,
+    axis_milli: i32,
+) {
+    let n = list.len(entries)
+    for i in 0u64 .. n {
+        if entries[i].action == action {
+            entries[i].held = entries[i].held || held
+            entries[i].pressed = entries[i].pressed || pressed
+            entries[i].released = entries[i].released || released
+            entries[i].triggered = entries[i].triggered || triggered
+            entries[i].axis_milli = sat_add_i32(entries[i].axis_milli, axis_milli)
+            return
+        }
+    }
+    list.push(
+        mut entries,
+        ActionEntry(
+            action: action,
+            held: held,
+            pressed: pressed,
+            released: released,
+            triggered: triggered,
+            axis_milli: axis_milli,
+        ),
+    )
+}
+
+pub fn evaluate[A: key + plain](
+    map: ActionMap[A],
+    mut tracker: ActionTracker,
+    st: state.InputState,
+) -> ActionFrame[A] {
+    let count = list.len(map.bindings)
+    sync_tracker_len(mut tracker, count)
+    let mut entries: List[ActionEntry[A]] = list.new()
+    let lost = st.focus_lost || !st.focused
+    for i in 0u64 .. count {
+        let act = map.bindings[i].action
+        let prev = tracker.slots[i]
+        if lost {
+            let rel = prev.was_active
+            tracker.slots[
+                i
+            ] = SlotRuntime(was_down: false, down_ticks: 0u32, hold_fired: false, was_active: false)
+            merge_entry(mut entries, act, false, false, rel, false, 0i32)
+        } else {
+            match map.bindings[i].kind {
+                Axis(source: axis_src) => {
+                    let val = eval_axis_source(st, axis_src)
+                    let active = val != 0i32
+                    tracker.slots[
+                        i
+                    ] = SlotRuntime(
+                        was_down: active,
+                        down_ticks: 0u32,
+                        hold_fired: false,
+                        was_active: active,
+                    )
+                    merge_entry(
+                        mut entries,
+                        act,
+                        active,
+                        false,
+                        prev.was_active && !active,
+                        false,
+                        val,
+                    )
+                },
+                Digital(source: src, trigger: trigger) => {
+                    let is_down = source_held(st, src)
+                    let just_pressed = source_pressed(st, src)
+                    let just_released = source_released(st, src)
+                    let subtick_tap = just_pressed && !is_down
+                    let (
+                        next_slot,
+                        held,
+                        pressed,
+                        released,
+                        triggered,
+                    ) = eval_trigger(
+                        prev,
+                        is_down,
+                        just_pressed,
+                        just_released,
+                        subtick_tap,
+                        trigger,
+                    )
+                    tracker.slots[i] = next_slot
+                    merge_entry(mut entries, act, held, pressed, released, triggered, 0i32)
+                },
+                Chord(sources: srcs, trigger: trigger) => {
+                    if list.len(srcs) == 0u64 {
+                        tracker.slots[
+                            i
+                        ] = SlotRuntime(
+                            was_down: false,
+                            down_ticks: 0u32,
+                            hold_fired: false,
+                            was_active: false,
+                        )
+                        merge_entry(mut entries, act, false, false, false, false, 0i32)
+                    } else {
+                        let mut all_held = true
+                        let mut all_engaged = true
+                        let mut any_pressed = false
+                        for s in srcs {
+                            let h = source_held(st, s)
+                            let p = source_pressed(st, s)
+                            if !h {
+                                all_held = false
+                            }
+                            if !h && !p {
+                                all_engaged = false
+                            }
+                            if p {
+                                any_pressed = true
+                            }
+                        }
+                        let is_down = all_held
+                        let engaged_now = all_engaged && any_pressed
+                        let just_pressed = (!prev.was_down) && (all_held || engaged_now)
+                        let just_released = (prev.was_down && !all_held)
+                            || (engaged_now && !all_held)
+                        let subtick_tap = just_pressed && !all_held
+                        let (
+                            next_slot,
+                            held,
+                            pressed,
+                            released,
+                            triggered,
+                        ) = eval_trigger(
+                            prev,
+                            is_down,
+                            just_pressed,
+                            just_released,
+                            subtick_tap,
+                            trigger,
+                        )
+                        tracker.slots[i] = next_slot
+                        merge_entry(mut entries, act, held, pressed, released, triggered, 0i32)
+                    }
+                },
+            }
+        }
+    }
+    for i in 0u64 .. list.len(entries) {
+        if entries[i].held {
+            entries[i].released = false
+        }
+    }
+    ActionFrame(tick: st.tick, entries: take entries)
+}
+
+fn eval_trigger(
+    prev: SlotRuntime,
+    is_down: bool,
+    just_pressed: bool,
+    just_released: bool,
+    subtick_tap: bool,
+    trigger: Trigger,
+) -> (SlotRuntime, bool, bool, bool, bool) noalloc {
+    match trigger {
+        Press => {
+            let next = SlotRuntime(
+                was_down: is_down,
+                down_ticks: if is_down {
+                    sat_add_u32(prev.down_ticks, 1u32)
+                } else {
+                    0u32
+                },
+                hold_fired: false,
+                was_active: is_down,
+            )
+            (next, is_down, just_pressed, just_released, just_pressed)
+        },
+        Release => {
+            let next = SlotRuntime(
+                was_down: is_down,
+                down_ticks: if is_down {
+                    sat_add_u32(prev.down_ticks, 1u32)
+                } else {
+                    0u32
+                },
+                hold_fired: false,
+                was_active: is_down,
+            )
+            (next, is_down, just_pressed, just_released, just_released)
+        },
+        Hold(min_ticks) => {
+            let required: u32 = if min_ticks == 0u32 {
+                1u32
+            } else {
+                min_ticks
+            }
+            if subtick_tap {
+                let trig = min_ticks == 0u32
+                let next = SlotRuntime(
+                    was_down: false,
+                    down_ticks: 0u32,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, trig, trig, trig)
+            } else if is_down {
+                let dt = if !prev.was_down {
+                    1u32
+                } else {
+                    sat_add_u32(prev.down_ticks, 1u32)
+                }
+                let was_fired = if !prev.was_down {
+                    false
+                } else {
+                    prev.hold_fired
+                }
+                let fired_now = !was_fired && dt >= required
+                let now_fired = was_fired || fired_now
+                let next = SlotRuntime(
+                    was_down: true,
+                    down_ticks: dt,
+                    hold_fired: now_fired,
+                    was_active: now_fired,
+                )
+                (next, now_fired, fired_now, false, fired_now)
+            } else {
+                let rel = prev.hold_fired
+                let next = SlotRuntime(
+                    was_down: false,
+                    down_ticks: 0u32,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, false, rel, false)
+            }
+        },
+        Tap(max_ticks) => {
+            if subtick_tap {
+                let next = SlotRuntime(
+                    was_down: false,
+                    down_ticks: 0u32,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, true, true, true)
+            } else if is_down {
+                let dt = if !prev.was_down {
+                    1u32
+                } else {
+                    sat_add_u32(prev.down_ticks, 1u32)
+                }
+                let next = SlotRuntime(
+                    was_down: true,
+                    down_ticks: dt,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, false, false, false)
+            } else if prev.was_down {
+                let trig = prev.down_ticks <= max_ticks
+                let next = SlotRuntime(
+                    was_down: false,
+                    down_ticks: 0u32,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, trig, trig, trig)
+            } else {
+                let next = SlotRuntime(
+                    was_down: false,
+                    down_ticks: 0u32,
+                    hold_fired: false,
+                    was_active: false,
+                )
+                (next, false, false, false, false)
+            }
+        },
+    }
+}
+
+pub fn is_held[A: key](frame: ActionFrame[A], action: A) -> bool noalloc {
+    for e in frame.entries {
+        if e.action == action {
+            return e.held
+        }
+    }
+    false
+}
+
+pub fn is_pressed[A: key](frame: ActionFrame[A], action: A) -> bool noalloc {
+    for e in frame.entries {
+        if e.action == action {
+            return e.pressed
+        }
+    }
+    false
+}
+
+pub fn is_released[A: key](frame: ActionFrame[A], action: A) -> bool noalloc {
+    for e in frame.entries {
+        if e.action == action {
+            return e.released
+        }
+    }
+    false
+}
+
+pub fn is_triggered[A: key](frame: ActionFrame[A], action: A) -> bool noalloc {
+    for e in frame.entries {
+        if e.action == action {
+            return e.triggered
+        }
+    }
+    false
+}
+
+pub fn axis_milli[A: key](frame: ActionFrame[A], action: A) -> i32 noalloc {
+    for e in frame.entries {
+        if e.action == action {
+            return e.axis_milli
+        }
+    }
+    0i32
+}
+
+pub fn axis_f32[A: key](frame: ActionFrame[A], action: A) -> f32 noalloc {
+    let wide: i64 = int.widen(axis_milli(frame, action))
+    let v: f64 = float.from_int(wide) / 1000.0
+    float.narrow(v)
+}
+
+pub fn triggered_actions[A: key + plain](frame: ActionFrame[A]) -> List[A] {
+    let mut out: List[A] = list.new()
+    for e in frame.entries {
+        if e.triggered {
+            list.push(mut out, e.action)
+        }
+    }
+    out
+}
+
+pub fn apply_axis_tuning(
+    raw_milli: i32,
+    sensitivity_milli: i32,
+    deadzone_milli: i32,
+    invert: bool,
+) -> i32 noalloc {
+    let raw64: i64 = int.widen(raw_milli)
+    let abs_raw: i64 = if raw64 < 0i64 {
+        -raw64
+    } else {
+        raw64
+    }
+    let dz: i64 = if deadzone_milli <= 0i32 {
+        0i64
+    } else {
+        int.widen(deadzone_milli)
+    }
+    if abs_raw < dz {
+        return 0i32
+    }
+    let scaled: i64 = (raw64 * int.widen(sensitivity_milli)) / 1000i64
+    let signed: i64 = if invert {
+        -scaled
+    } else {
+        scaled
+    }
+    int.truncate(order.clamp(signed, -2147483648i64, 2147483647i64))
+}

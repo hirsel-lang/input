@@ -1,0 +1,636 @@
+pub const CAPTURE_VERSION: u32 = 1u32
+
+pub type RecordedEvent: cross =
+    Physical(event: gfx_core.input.PhysicalEvent)
+    | RawMouseDelta(dx: i32, dy: i32)
+
+pub type TickInput {
+    tick: u64,
+    events: List[RecordedEvent],
+}
+
+pub type Capture {
+    version: u32,
+    ticks: List[TickInput],
+}
+
+pub type ReplayError: key + cross =
+    InvalidConfig
+    | NonMonotonicTick
+    | TickLimitExceeded
+    | EventLimitExceeded
+    | InvalidMagic
+    | UnsupportedVersion
+    | MalformedData
+    | TrailingBytes
+    | LimitExceeded
+
+pub type CaptureLimits: cross {
+    max_bytes: u64,
+    max_ticks: u64,
+    max_events_per_tick: u64,
+    max_text_bytes: u64,
+}
+
+pub fn default_limits() -> CaptureLimits noalloc {
+    CaptureLimits(
+        max_bytes: 16777216u64,
+        max_ticks: 1000000u64,
+        max_events_per_tick: 1024u64,
+        max_text_bytes: 4096u64,
+    )
+}
+
+pub fn clone_physical_event(ev: gfx_core.input.PhysicalEvent) -> gfx_core.input.PhysicalEvent {
+    match ev {
+        KeyDown(code, repeat) => KeyDown(code: code, repeat: repeat),
+        KeyUp(code) => KeyUp(code: code),
+        Text(value) => Text(value: string.from(value)),
+        MouseDown(button) => MouseDown(button: button),
+        MouseUp(button) => MouseUp(button: button),
+        MouseMove(x, y) => MouseMove(x: x, y: y),
+        Wheel(x, y) => Wheel(x: x, y: y),
+        Focus(focused) => Focus(focused: focused),
+        Resize(
+            width,
+            height,
+            scale_x120,
+        ) => Resize(width: width, height: height, scale_x120: scale_x120),
+        Close => Close,
+    }
+}
+
+pub fn clone_recorded_event(ev: RecordedEvent) -> RecordedEvent {
+    match ev {
+        Physical(event) => Physical(event: clone_physical_event(event)),
+        RawMouseDelta(dx, dy) => RawMouseDelta(dx: dx, dy: dy),
+    }
+}
+
+pub fn clone_recorded_events(events: List[RecordedEvent]) -> List[RecordedEvent] {
+    let mut out: List[RecordedEvent] = list.with_capacity(list.len(events))
+    for ev in events {
+        list.push(mut out, clone_recorded_event(ev))
+    }
+    out
+}
+
+pub fn clone_capture(cap: Capture) -> Capture {
+    let mut ticks: List[TickInput] = list.with_capacity(list.len(cap.ticks))
+    for t in cap.ticks {
+        list.push(mut ticks, TickInput(tick: t.tick, events: clone_recorded_events(t.events)))
+    }
+    Capture(version: cap.version, ticks: take ticks)
+}
+
+pub fn apply_recorded_event(mut st: state.InputState, event: RecordedEvent) {
+    match event {
+        Physical(event: pe) => state.apply_event(mut st, pe),
+        RawMouseDelta(dx, dy) => state.apply_mouse_delta(mut st, dx, dy),
+    }
+}
+
+pub fn apply_recorded_events(mut st: state.InputState, events: List[RecordedEvent]) {
+    for ev in events {
+        apply_recorded_event(mut st, ev)
+    }
+}
+
+pub type Recorder {
+    max_ticks: u64,
+    max_events_per_tick: u64,
+    has_last_tick: bool,
+    last_tick: u64,
+    ticks: List[TickInput],
+}
+
+pub fn recorder_new(max_ticks: u64, max_events_per_tick: u64) -> Option[Recorder] {
+    if max_ticks == 0u64 || max_events_per_tick == 0u64 {
+        return None
+    }
+    Some(Recorder(
+        max_ticks: max_ticks,
+        max_events_per_tick: max_events_per_tick,
+        has_last_tick: false,
+        last_tick: 0u64,
+        ticks: list.new(),
+    ))
+}
+
+pub fn record_tick(
+    mut rec: Recorder,
+    tick: u64,
+    events: List[RecordedEvent],
+) -> Result[(), ReplayError] {
+    if rec.has_last_tick && tick <= rec.last_tick {
+        return Error(NonMonotonicTick)
+    }
+    if list.len(events) > rec.max_events_per_tick {
+        return Error(EventLimitExceeded)
+    }
+    if list.len(events) == 0u64 {
+        rec.has_last_tick = true
+        rec.last_tick = tick
+        return Ok(())
+    }
+    if list.len(rec.ticks) >= rec.max_ticks {
+        return Error(TickLimitExceeded)
+    }
+    list.push(mut rec.ticks, TickInput(tick: tick, events: clone_recorded_events(events)))
+    rec.has_last_tick = true
+    rec.last_tick = tick
+    Ok(())
+}
+
+pub fn record_physical_tick(
+    mut rec: Recorder,
+    tick: u64,
+    events: List[gfx_core.input.PhysicalEvent],
+) -> Result[(), ReplayError] {
+    let mut wrapped: List[RecordedEvent] = list.with_capacity(list.len(events))
+    for ev in events {
+        list.push(mut wrapped, Physical(event: clone_physical_event(ev)))
+    }
+    record_tick(mut rec, tick, wrapped)
+}
+
+pub fn finish_capture(take rec: Recorder) -> Capture {
+    let Recorder(ticks: take ticks, ..) = take rec
+    Capture(version: CAPTURE_VERSION, ticks: take ticks)
+}
+
+fn map_wire_err(take err: std.wire.Error) -> ReplayError noalloc {
+    match err {
+        Full => LimitExceeded,
+        Limit => LimitExceeded,
+    }
+}
+
+fn map_cursor_err(take err: std.cursor.Error) -> ReplayError noalloc {
+    match err {
+        Limit => LimitExceeded,
+        Trailing => TrailingBytes,
+        Short | Bounds | Width | Overflow | NonCanonical | Invalid => MalformedData,
+    }
+}
+
+fn write_key_code(mut w: std.wire.Writer, code: gfx_core.input.KeyCode) -> Result[(), ReplayError] {
+    let res = match code {
+        Unknown => std.wire.put_le::[u8](mut w, 0u8),
+        Escape => std.wire.put_le::[u8](mut w, 1u8),
+        Enter => std.wire.put_le::[u8](mut w, 2u8),
+        Tab => std.wire.put_le::[u8](mut w, 3u8),
+        Backspace => std.wire.put_le::[u8](mut w, 4u8),
+        Insert => std.wire.put_le::[u8](mut w, 5u8),
+        Delete => std.wire.put_le::[u8](mut w, 6u8),
+        ArrowLeft => std.wire.put_le::[u8](mut w, 7u8),
+        ArrowRight => std.wire.put_le::[u8](mut w, 8u8),
+        ArrowUp => std.wire.put_le::[u8](mut w, 9u8),
+        ArrowDown => std.wire.put_le::[u8](mut w, 10u8),
+        Home => std.wire.put_le::[u8](mut w, 11u8),
+        End => std.wire.put_le::[u8](mut w, 12u8),
+        PageUp => std.wire.put_le::[u8](mut w, 13u8),
+        PageDown => std.wire.put_le::[u8](mut w, 14u8),
+        Shift => std.wire.put_le::[u8](mut w, 15u8),
+        Control => std.wire.put_le::[u8](mut w, 16u8),
+        Alt => std.wire.put_le::[u8](mut w, 17u8),
+        Meta => std.wire.put_le::[u8](mut w, 18u8),
+        Space => std.wire.put_le::[u8](mut w, 19u8),
+        Function(n) => {
+            result.map_err(std.wire.put_le::[u8](mut w, 20u8), map_wire_err)?
+            std.wire.put_le::[u8](mut w, n)
+        },
+        Extra(n) => {
+            result.map_err(std.wire.put_le::[u8](mut w, 21u8), map_wire_err)?
+            std.wire.put_le::[u8](mut w, n)
+        },
+    }
+    result.map_err(res, map_wire_err)
+}
+
+fn read_key_code(mut c: std.cursor.Cursor) -> Result[gfx_core.input.KeyCode, ReplayError] {
+    let tag = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+    match tag {
+        0u8 => Ok(Unknown),
+        1u8 => Ok(Escape),
+        2u8 => Ok(Enter),
+        3u8 => Ok(Tab),
+        4u8 => Ok(Backspace),
+        5u8 => Ok(Insert),
+        6u8 => Ok(Delete),
+        7u8 => Ok(ArrowLeft),
+        8u8 => Ok(ArrowRight),
+        9u8 => Ok(ArrowUp),
+        10u8 => Ok(ArrowDown),
+        11u8 => Ok(Home),
+        12u8 => Ok(End),
+        13u8 => Ok(PageUp),
+        14u8 => Ok(PageDown),
+        15u8 => Ok(Shift),
+        16u8 => Ok(Control),
+        17u8 => Ok(Alt),
+        18u8 => Ok(Meta),
+        19u8 => Ok(Space),
+        20u8 => {
+            let n = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+            Ok(Function(n))
+        },
+        21u8 => {
+            let n = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+            Ok(Extra(n))
+        },
+        _ => Error(MalformedData),
+    }
+}
+
+fn write_mouse_button(
+    mut w: std.wire.Writer,
+    button: gfx_core.input.MouseButton,
+) -> Result[(), ReplayError] {
+    let res = match button {
+        Left => std.wire.put_le::[u8](mut w, 0u8),
+        Right => std.wire.put_le::[u8](mut w, 1u8),
+        Middle => std.wire.put_le::[u8](mut w, 2u8),
+        Back => std.wire.put_le::[u8](mut w, 3u8),
+        Forward => std.wire.put_le::[u8](mut w, 4u8),
+        Extra(n) => {
+            result.map_err(std.wire.put_le::[u8](mut w, 5u8), map_wire_err)?
+            std.wire.put_le::[u8](mut w, n)
+        },
+    }
+    result.map_err(res, map_wire_err)
+}
+
+fn read_mouse_button(mut c: std.cursor.Cursor) -> Result[gfx_core.input.MouseButton, ReplayError] {
+    let tag = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+    match tag {
+        0u8 => Ok(Left),
+        1u8 => Ok(Right),
+        2u8 => Ok(Middle),
+        3u8 => Ok(Back),
+        4u8 => Ok(Forward),
+        5u8 => {
+            let n = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+            Ok(Extra(n))
+        },
+        _ => Error(MalformedData),
+    }
+}
+
+fn write_recorded_event(
+    mut w: std.wire.Writer,
+    ev: RecordedEvent,
+    max_text_bytes: u64,
+) -> Result[(), ReplayError] {
+    match ev {
+        Physical(event: pe) => match pe {
+            KeyDown(code, repeat) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 1u8), map_wire_err)?
+                write_key_code(mut w, code)?
+                result.map_err(std.wire.put_bool(mut w, repeat), map_wire_err)
+            },
+            KeyUp(code) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 2u8), map_wire_err)?
+                write_key_code(mut w, code)
+            },
+            Text(value) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 3u8), map_wire_err)?
+                result.map_err(std.wire.put_text(mut w, Uleb, value, max_text_bytes), map_wire_err)
+            },
+            MouseDown(button) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 4u8), map_wire_err)?
+                write_mouse_button(mut w, button)
+            },
+            MouseUp(button) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 5u8), map_wire_err)?
+                write_mouse_button(mut w, button)
+            },
+            MouseMove(x, y) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 6u8), map_wire_err)?
+                result.map_err(std.wire.put_le::[i32](mut w, x), map_wire_err)?
+                result.map_err(std.wire.put_le::[i32](mut w, y), map_wire_err)
+            },
+            Wheel(x, y) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 7u8), map_wire_err)?
+                result.map_err(std.wire.put_le::[i32](mut w, x), map_wire_err)?
+                result.map_err(std.wire.put_le::[i32](mut w, y), map_wire_err)
+            },
+            Focus(focused) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 8u8), map_wire_err)?
+                result.map_err(std.wire.put_bool(mut w, focused), map_wire_err)
+            },
+            Resize(width, height, scale_x120) => {
+                result.map_err(std.wire.put_le::[u8](mut w, 9u8), map_wire_err)?
+                result.map_err(std.wire.put_le::[u32](mut w, width), map_wire_err)?
+                result.map_err(std.wire.put_le::[u32](mut w, height), map_wire_err)?
+                result.map_err(std.wire.put_le::[u32](mut w, scale_x120), map_wire_err)
+            },
+            Close => result.map_err(std.wire.put_le::[u8](mut w, 10u8), map_wire_err),
+        },
+        RawMouseDelta(dx, dy) => {
+            result.map_err(std.wire.put_le::[u8](mut w, 11u8), map_wire_err)?
+            result.map_err(std.wire.put_le::[i32](mut w, dx), map_wire_err)?
+            result.map_err(std.wire.put_le::[i32](mut w, dy), map_wire_err)
+        },
+    }
+}
+
+fn read_recorded_event(
+    mut c: std.cursor.Cursor,
+    max_text_bytes: u64,
+) -> Result[RecordedEvent, ReplayError] {
+    let tag = result.map_err(std.cursor.take_le::[u8](mut c), map_cursor_err)?
+    match tag {
+        1u8 => {
+            let code = read_key_code(mut c)?
+            let repeat = result.map_err(std.cursor.take_bool(mut c), map_cursor_err)?
+            Ok(Physical(event: KeyDown(code: code, repeat: repeat)))
+        },
+        2u8 => {
+            let code = read_key_code(mut c)?
+            Ok(Physical(event: KeyUp(code: code)))
+        },
+        3u8 => {
+            match std.cursor.take_text(mut c, Uleb, max_text_bytes) {
+                Ok(text_view) => Ok(Physical(event: Text(value: string.from(text_view)))),
+                Error(take e) => Error(map_cursor_err(take e)),
+            }
+        },
+        4u8 => {
+            let button = read_mouse_button(mut c)?
+            Ok(Physical(event: MouseDown(button: button)))
+        },
+        5u8 => {
+            let button = read_mouse_button(mut c)?
+            Ok(Physical(event: MouseUp(button: button)))
+        },
+        6u8 => {
+            let x = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            let y = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            Ok(Physical(event: MouseMove(x: x, y: y)))
+        },
+        7u8 => {
+            let x = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            let y = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            Ok(Physical(event: Wheel(x: x, y: y)))
+        },
+        8u8 => {
+            let focused = result.map_err(std.cursor.take_bool(mut c), map_cursor_err)?
+            Ok(Physical(event: Focus(focused: focused)))
+        },
+        9u8 => {
+            let width = result.map_err(std.cursor.take_le::[u32](mut c), map_cursor_err)?
+            let height = result.map_err(std.cursor.take_le::[u32](mut c), map_cursor_err)?
+            let scale_x120 = result.map_err(std.cursor.take_le::[u32](mut c), map_cursor_err)?
+            Ok(Physical(event: Resize(width: width, height: height, scale_x120: scale_x120)))
+        },
+        10u8 => Ok(Physical(event: Close)),
+        11u8 => {
+            let dx = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            let dy = result.map_err(std.cursor.take_le::[i32](mut c), map_cursor_err)?
+            Ok(RawMouseDelta(dx: dx, dy: dy))
+        },
+        _ => Error(MalformedData),
+    }
+}
+
+pub fn encode_capture(cap: Capture, limits: CaptureLimits) -> Result[Bytes, ReplayError] {
+    if cap.version != CAPTURE_VERSION {
+        return Error(UnsupportedVersion)
+    }
+    if list.len(cap.ticks) > limits.max_ticks {
+        return Error(TickLimitExceeded)
+    }
+    let mut w = std.wire.new(limits.max_bytes)
+    result.map_err(std.wire.put_raw(mut w, b"HINP"), map_wire_err)?
+    result.map_err(std.wire.put_le::[u32](mut w, cap.version), map_wire_err)?
+    result.map_err(
+        std.wire.put_len(mut w, Uleb, list.len(cap.ticks), limits.max_ticks),
+        map_wire_err,
+    )?
+    let mut has_prev = false
+    let mut prev_tick = 0u64
+    for entry in cap.ticks {
+        if has_prev && entry.tick <= prev_tick {
+            return Error(NonMonotonicTick)
+        }
+        has_prev = true
+        prev_tick = entry.tick
+        if list.len(entry.events) > limits.max_events_per_tick {
+            return Error(EventLimitExceeded)
+        }
+        result.map_err(std.wire.put_uleb(mut w, entry.tick), map_wire_err)?
+        result.map_err(
+            std.wire.put_len(mut w, Uleb, list.len(entry.events), limits.max_events_per_tick),
+            map_wire_err,
+        )?
+        for ev in entry.events {
+            write_recorded_event(mut w, ev, limits.max_text_bytes)?
+        }
+    }
+    Ok(std.wire.finish(take w))
+}
+
+pub fn decode_capture(raw: Bytes, limits: CaptureLimits) -> Result[Capture, ReplayError] {
+    if list.len(raw) > limits.max_bytes {
+        return Error(LimitExceeded)
+    }
+    let mut c = std.cursor.new(raw)
+    if let Error(_) = std.cursor.expect_magic(mut c, b"HINP") {
+        return Error(InvalidMagic)
+    }
+    let version = result.map_err(std.cursor.take_le::[u32](mut c), map_cursor_err)?
+    if version != CAPTURE_VERSION {
+        return Error(UnsupportedVersion)
+    }
+    let tick_count = result.map_err(
+        std.cursor.take_len(mut c, Uleb, limits.max_ticks),
+        map_cursor_err,
+    )?
+    let mut ticks: List[TickInput] = list.with_capacity(tick_count)
+    let mut has_prev = false
+    let mut prev_tick = 0u64
+    for _ in 0u64 .. tick_count {
+        let tick = result.map_err(std.cursor.uleb(mut c), map_cursor_err)?
+        if has_prev && tick <= prev_tick {
+            return Error(NonMonotonicTick)
+        }
+        has_prev = true
+        prev_tick = tick
+        let ev_count = result.map_err(
+            std.cursor.take_len(mut c, Uleb, limits.max_events_per_tick),
+            map_cursor_err,
+        )?
+        let mut events: List[RecordedEvent] = list.with_capacity(ev_count)
+        for _ in 0u64 .. ev_count {
+            let ev = read_recorded_event(mut c, limits.max_text_bytes)?
+            list.push(mut events, take ev)
+        }
+        list.push(mut ticks, TickInput(tick: tick, events: take events))
+    }
+    result.map_err(std.cursor.end(c), map_cursor_err)?
+    Ok(Capture(version: version, ticks: take ticks))
+}
+
+pub type Replayer {
+    capture: Capture,
+    cursor: u64,
+}
+
+pub fn replayer_new(take capture: Capture) -> Replayer {
+    Replayer(capture: take capture, cursor: 0u64)
+}
+
+pub fn seek(mut rep: Replayer, tick: u64) noalloc {
+    let mut lo: u64 = 0u64
+    let mut hi: u64 = list.len(rep.capture.ticks)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if rep.capture.ticks[mid].tick < tick {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    rep.cursor = lo
+}
+
+pub fn events_for_tick(mut rep: Replayer, tick: u64) -> List[RecordedEvent] {
+    let n = list.len(rep.capture.ticks)
+    if rep.cursor < n && rep.capture.ticks[rep.cursor].tick > tick {
+        seek(mut rep, tick)
+    }
+    while rep.cursor < n && rep.capture.ticks[rep.cursor].tick < tick {
+        rep.cursor += 1u64
+    }
+    if rep.cursor < n && rep.capture.ticks[rep.cursor].tick == tick {
+        let out = clone_recorded_events(rep.capture.ticks[rep.cursor].events)
+        rep.cursor += 1u64
+        return out
+    }
+    list.new()
+}
+
+pub fn peek_tick(rep: Replayer, tick: u64) -> List[RecordedEvent] {
+    let mut lo: u64 = 0u64
+    let mut hi: u64 = list.len(rep.capture.ticks)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if rep.capture.ticks[mid].tick < tick {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo < list.len(rep.capture.ticks) && rep.capture.ticks[lo].tick == tick {
+        return clone_recorded_events(rep.capture.ticks[lo].events)
+    }
+    list.new()
+}
+
+pub fn is_finished(rep: Replayer) -> bool noalloc {
+    rep.cursor >= list.len(rep.capture.ticks)
+}
+
+pub fn last_tick(rep: Replayer) -> Option[u64] noalloc {
+    let n = list.len(rep.capture.ticks)
+    if n == 0u64 {
+        None
+    } else {
+        Some(rep.capture.ticks[n - 1u64].tick)
+    }
+}
+
+pub type HeadlessProvider {
+    ticks: List[TickInput],
+    cursor: u64,
+}
+
+pub fn provider_new() -> HeadlessProvider {
+    HeadlessProvider(ticks: list.new(), cursor: 0u64)
+}
+
+pub fn provider_from_capture(take capture: Capture) -> HeadlessProvider {
+    let Capture(ticks: take ticks, ..) = take capture
+    HeadlessProvider(ticks: take ticks, cursor: 0u64)
+}
+
+pub fn schedule_event(mut p: HeadlessProvider, tick: u64, take event: RecordedEvent) {
+    let n = list.len(p.ticks)
+    let mut lo: u64 = 0u64
+    let mut hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if p.ticks[mid].tick < tick {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    if lo < n && p.ticks[lo].tick == tick {
+        list.push(mut p.ticks[lo].events, take event)
+        return
+    }
+    let mut evs: List[RecordedEvent] = list.with_capacity(1u64)
+    list.push(mut evs, take event)
+    std.list.insert(mut p.ticks, lo, TickInput(tick: tick, events: take evs))
+    if lo < p.cursor {
+        p.cursor += 1u64
+    }
+}
+
+pub fn schedule_physical(
+    mut p: HeadlessProvider,
+    tick: u64,
+    take event: gfx_core.input.PhysicalEvent,
+) {
+    schedule_event(mut p, tick, Physical(event: take event))
+}
+
+pub fn schedule_mouse_delta(mut p: HeadlessProvider, tick: u64, dx: i32, dy: i32) {
+    schedule_event(mut p, tick, RawMouseDelta(dx: dx, dy: dy))
+}
+
+pub fn rewind(mut p: HeadlessProvider, tick: u64) noalloc {
+    let mut lo: u64 = 0u64
+    let mut hi: u64 = list.len(p.ticks)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if p.ticks[mid].tick < tick {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    p.cursor = lo
+}
+
+pub fn poll_tick(mut p: HeadlessProvider, tick: u64) -> List[RecordedEvent] {
+    let n = list.len(p.ticks)
+    if p.cursor < n && p.ticks[p.cursor].tick > tick {
+        rewind(mut p, tick)
+    }
+    while p.cursor < n && p.ticks[p.cursor].tick < tick {
+        p.cursor += 1u64
+    }
+    if p.cursor < n && p.ticks[p.cursor].tick == tick {
+        let out = clone_recorded_events(p.ticks[p.cursor].events)
+        p.cursor += 1u64
+        return out
+    }
+    list.new()
+}
+
+pub fn apply_tick(mut p: HeadlessProvider, mut st: state.InputState, tick: u64) {
+    state.begin_tick_at(mut st, tick)
+    let events = poll_tick(mut p, tick)
+    apply_recorded_events(mut st, events)
+}
+
+pub fn export_capture(p: HeadlessProvider) -> Capture {
+    let mut ticks: List[TickInput] = list.with_capacity(list.len(p.ticks))
+    for t in p.ticks {
+        list.push(mut ticks, TickInput(tick: t.tick, events: clone_recorded_events(t.events)))
+    }
+    Capture(version: CAPTURE_VERSION, ticks: take ticks)
+}

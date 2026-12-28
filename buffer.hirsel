@@ -1,0 +1,119 @@
+pub type BufferedAction[A] {
+    action: A,
+    tick: u64,
+}
+
+pub type InputBuffer[A] {
+    capacity: u64,
+    entries: List[BufferedAction[A]],
+}
+
+pub fn new[A](capacity: u64) -> Option[InputBuffer[A]] {
+    if capacity == 0u64 {
+        return None
+    }
+    Some(InputBuffer(capacity: capacity, entries: list.with_capacity(capacity)))
+}
+
+pub fn capacity[A](buf: InputBuffer[A]) -> u64 noalloc {
+    buf.capacity
+}
+
+pub fn len[A](buf: InputBuffer[A]) -> u64 noalloc {
+    list.len(buf.entries)
+}
+
+pub fn is_empty[A](buf: InputBuffer[A]) -> bool noalloc {
+    list.len(buf.entries) == 0u64
+}
+
+pub fn push[A](mut buf: InputBuffer[A], take action: A, tick: u64) {
+    if buf.capacity == 0u64 {
+        return
+    }
+    while list.len(buf.entries) >= buf.capacity {
+        let _ = std.list.remove(mut buf.entries, 0u64)
+    }
+    list.push(mut buf.entries, BufferedAction(action: take action, tick: tick))
+}
+
+pub fn record_triggered[A: key + plain](
+    mut buf: InputBuffer[A],
+    frame: action.ActionFrame[A],
+    tick: u64,
+) {
+    for e in frame.entries {
+        if e.triggered {
+            push(mut buf, e.action, tick)
+        }
+    }
+}
+
+fn within_window(entry_tick: u64, current_tick: u64, window_ticks: u64) -> bool noalloc {
+    entry_tick <= current_tick && (current_tick - entry_tick) <= window_ticks
+}
+
+pub fn has_buffered[A: key](
+    buf: InputBuffer[A],
+    action: A,
+    current_tick: u64,
+    window_ticks: u64,
+) -> bool noalloc {
+    for e in buf.entries {
+        if e.action == action && within_window(e.tick, current_tick, window_ticks) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn consume[A: key](
+    mut buf: InputBuffer[A],
+    action: A,
+    current_tick: u64,
+    window_ticks: u64,
+) -> Option[u64] {
+    let n = list.len(buf.entries)
+    for i in 0u64 .. n {
+        if buf.entries[i].action == action
+            && within_window(buf.entries[i].tick, current_tick, window_ticks) {
+            let taken = std.list.remove(mut buf.entries, i)
+            return Some(taken.tick)
+        }
+    }
+    None
+}
+
+pub fn prune_before[A](mut buf: InputBuffer[A], min_tick: u64) {
+    let mut i: u64 = 0u64
+    while i < list.len(buf.entries) {
+        if buf.entries[i].tick < min_tick {
+            let _ = std.list.remove(mut buf.entries, i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+pub fn truncate_after[A](mut buf: InputBuffer[A], max_tick: u64) {
+    let mut i: u64 = 0u64
+    while i < list.len(buf.entries) {
+        if buf.entries[i].tick > max_tick {
+            let _ = std.list.remove(mut buf.entries, i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+pub fn clear[A](mut buf: InputBuffer[A]) {
+    let _ = replace(mut buf.entries, list.with_capacity(buf.capacity))
+}
+
+pub fn clone[A: plain](buf: InputBuffer[A]) -> InputBuffer[A] {
+    let mut out: List[BufferedAction[A]] = list.with_capacity(buf.capacity)
+    for e in buf.entries {
+        list.push(mut out, BufferedAction(action: e.action, tick: e.tick))
+    }
+    InputBuffer(capacity: buf.capacity, entries: take out)
+}

@@ -1,0 +1,452 @@
+pub type InputState {
+    focused: bool,
+    focus_lost: bool,
+    tick: u64,
+    held_keys: List[gfx_core.input.KeyCode],
+    pressed_keys: List[gfx_core.input.KeyCode],
+    released_keys: List[gfx_core.input.KeyCode],
+    held_mouse: List[gfx_core.input.MouseButton],
+    pressed_mouse: List[gfx_core.input.MouseButton],
+    released_mouse: List[gfx_core.input.MouseButton],
+    mouse_x: i32,
+    mouse_y: i32,
+    has_mouse_pos: bool,
+    mouse_dx: i32,
+    mouse_dy: i32,
+    wheel_x: i32,
+    wheel_y: i32,
+    text: List[String],
+    window_width: u32,
+    window_height: u32,
+    scale_x120: u32,
+    close_requested: bool,
+}
+
+pub fn new() -> InputState {
+    InputState(
+        focused: true,
+        focus_lost: false,
+        tick: 0u64,
+        held_keys: list.new(),
+        pressed_keys: list.new(),
+        released_keys: list.new(),
+        held_mouse: list.new(),
+        pressed_mouse: list.new(),
+        released_mouse: list.new(),
+        mouse_x: 0i32,
+        mouse_y: 0i32,
+        has_mouse_pos: false,
+        mouse_dx: 0i32,
+        mouse_dy: 0i32,
+        wheel_x: 0i32,
+        wheel_y: 0i32,
+        text: list.new(),
+        window_width: 0u32,
+        window_height: 0u32,
+        scale_x120: 120u32,
+        close_requested: false,
+    )
+}
+
+fn sat_add_i32(a: i32, b: i32) -> i32 noalloc {
+    let sum: i64 = int.widen(a) + int.widen(b)
+    int.truncate(order.clamp(sum, -2147483648i64, 2147483647i64))
+}
+
+fn sat_sub_i32(a: i32, b: i32) -> i32 noalloc {
+    let diff: i64 = int.widen(a) - int.widen(b)
+    int.truncate(order.clamp(diff, -2147483648i64, 2147483647i64))
+}
+
+fn contains_key(xs: List[gfx_core.input.KeyCode], code: gfx_core.input.KeyCode) -> bool noalloc {
+    for k in xs {
+        if k == code {
+            return true
+        }
+    }
+    false
+}
+
+fn insert_key(mut xs: List[gfx_core.input.KeyCode], code: gfx_core.input.KeyCode) -> bool {
+    if contains_key(xs, code) {
+        return false
+    }
+    list.push(mut xs, code)
+    true
+}
+
+fn remove_key(mut xs: List[gfx_core.input.KeyCode], code: gfx_core.input.KeyCode) -> bool {
+    let n = list.len(xs)
+    for i in 0u64 .. n {
+        if xs[i] == code {
+            let _ = std.list.remove(mut xs, i)
+            return true
+        }
+    }
+    false
+}
+
+fn contains_mouse(
+    xs: List[gfx_core.input.MouseButton],
+    button: gfx_core.input.MouseButton,
+) -> bool noalloc {
+    for b in xs {
+        if b == button {
+            return true
+        }
+    }
+    false
+}
+
+fn insert_mouse(
+    mut xs: List[gfx_core.input.MouseButton],
+    button: gfx_core.input.MouseButton,
+) -> bool {
+    if contains_mouse(xs, button) {
+        return false
+    }
+    list.push(mut xs, button)
+    true
+}
+
+fn remove_mouse(
+    mut xs: List[gfx_core.input.MouseButton],
+    button: gfx_core.input.MouseButton,
+) -> bool {
+    let n = list.len(xs)
+    for i in 0u64 .. n {
+        if xs[i] == button {
+            let _ = std.list.remove(mut xs, i)
+            return true
+        }
+    }
+    false
+}
+
+pub fn begin_tick_at(mut s: InputState, tick: u64) {
+    s.tick = tick
+    s.focus_lost = false
+    let _ = replace(mut s.pressed_keys, list.new())
+    let _ = replace(mut s.released_keys, list.new())
+    let _ = replace(mut s.pressed_mouse, list.new())
+    let _ = replace(mut s.released_mouse, list.new())
+    s.mouse_dx = 0i32
+    s.mouse_dy = 0i32
+    s.wheel_x = 0i32
+    s.wheel_y = 0i32
+    let _ = replace(mut s.text, list.new())
+}
+
+pub fn begin_tick(mut s: InputState) {
+    begin_tick_at(mut s, s.tick + 1u64)
+}
+
+pub fn reset_for_focus_loss(mut s: InputState) {
+    s.focused = false
+    s.focus_lost = true
+    let held_k = replace(mut s.held_keys, list.new())
+    for k in held_k {
+        let _ = insert_key(mut s.released_keys, k)
+    }
+    let held_m = replace(mut s.held_mouse, list.new())
+    for b in held_m {
+        let _ = insert_mouse(mut s.released_mouse, b)
+    }
+    let _ = replace(mut s.pressed_keys, list.new())
+    let _ = replace(mut s.pressed_mouse, list.new())
+    s.mouse_dx = 0i32
+    s.mouse_dy = 0i32
+    s.wheel_x = 0i32
+    s.wheel_y = 0i32
+    s.has_mouse_pos = false
+    let _ = replace(mut s.text, list.new())
+}
+
+pub fn reset(mut s: InputState) {
+    let _ = replace(mut s, new())
+}
+
+pub fn apply_mouse_delta(mut s: InputState, dx: i32, dy: i32) noalloc {
+    if !s.focused {
+        return
+    }
+    s.mouse_dx = sat_add_i32(s.mouse_dx, dx)
+    s.mouse_dy = sat_add_i32(s.mouse_dy, dy)
+}
+
+pub fn apply_event(mut s: InputState, event: gfx_core.input.PhysicalEvent) {
+    match event {
+        KeyDown(code, repeat) => {
+            if !s.focused {
+                return
+            }
+            if !contains_key(s.held_keys, code) {
+                let _ = insert_key(mut s.held_keys, code)
+                if !repeat {
+                    let _ = insert_key(mut s.pressed_keys, code)
+                }
+            }
+        },
+        KeyUp(code) => {
+            if remove_key(mut s.held_keys, code) {
+                let _ = insert_key(mut s.released_keys, code)
+            }
+        },
+        Text(value) => {
+            if s.focused {
+                list.push(mut s.text, string.from(value))
+            }
+        },
+        MouseDown(button) => {
+            if !s.focused {
+                return
+            }
+            if !contains_mouse(s.held_mouse, button) {
+                let _ = insert_mouse(mut s.held_mouse, button)
+                let _ = insert_mouse(mut s.pressed_mouse, button)
+            }
+        },
+        MouseUp(button) => {
+            if remove_mouse(mut s.held_mouse, button) {
+                let _ = insert_mouse(mut s.released_mouse, button)
+            }
+        },
+        MouseMove(x, y) => {
+            if !s.focused {
+                return
+            }
+            if s.has_mouse_pos {
+                s.mouse_dx = sat_add_i32(s.mouse_dx, sat_sub_i32(x, s.mouse_x))
+                s.mouse_dy = sat_add_i32(s.mouse_dy, sat_sub_i32(y, s.mouse_y))
+            }
+            s.mouse_x = x
+            s.mouse_y = y
+            s.has_mouse_pos = true
+        },
+        Wheel(x, y) => {
+            if !s.focused {
+                return
+            }
+            s.wheel_x = sat_add_i32(s.wheel_x, x)
+            s.wheel_y = sat_add_i32(s.wheel_y, y)
+        },
+        Focus(focused) => {
+            if focused {
+                s.focused = true
+            } else {
+                reset_for_focus_loss(mut s)
+            }
+        },
+        Resize(width, height, scale_x120) => {
+            s.window_width = width
+            s.window_height = height
+            s.scale_x120 = scale_x120
+        },
+        Close => {
+            s.close_requested = true
+        },
+    }
+}
+
+pub fn apply_timed_event(mut s: InputState, timed: gfx_core.input.TimedEvent) {
+    apply_event(mut s, timed.event)
+}
+
+pub fn apply_events(mut s: InputState, events: List[gfx_core.input.PhysicalEvent]) {
+    for ev in events {
+        apply_event(mut s, ev)
+    }
+}
+
+pub fn is_key_held(s: InputState, code: gfx_core.input.KeyCode) -> bool noalloc {
+    contains_key(s.held_keys, code)
+}
+
+pub fn is_key_pressed(s: InputState, code: gfx_core.input.KeyCode) -> bool noalloc {
+    contains_key(s.pressed_keys, code)
+}
+
+pub fn is_key_released(s: InputState, code: gfx_core.input.KeyCode) -> bool noalloc {
+    contains_key(s.released_keys, code)
+}
+
+pub fn is_mouse_held(s: InputState, button: gfx_core.input.MouseButton) -> bool noalloc {
+    contains_mouse(s.held_mouse, button)
+}
+
+pub fn is_mouse_pressed(s: InputState, button: gfx_core.input.MouseButton) -> bool noalloc {
+    contains_mouse(s.pressed_mouse, button)
+}
+
+pub fn is_mouse_released(s: InputState, button: gfx_core.input.MouseButton) -> bool noalloc {
+    contains_mouse(s.released_mouse, button)
+}
+
+pub fn mouse_pos(s: InputState) -> Option[(i32, i32)] noalloc {
+    if s.has_mouse_pos {
+        Some((s.mouse_x, s.mouse_y))
+    } else {
+        None
+    }
+}
+
+pub fn mouse_delta(s: InputState) -> (i32, i32) noalloc {
+    (s.mouse_dx, s.mouse_dy)
+}
+
+pub fn wheel_delta(s: InputState) -> (i32, i32) noalloc {
+    (s.wheel_x, s.wheel_y)
+}
+
+pub fn is_focused(s: InputState) -> bool noalloc {
+    s.focused
+}
+
+pub fn did_lose_focus(s: InputState) -> bool noalloc {
+    s.focus_lost
+}
+
+pub fn held_key_count(s: InputState) -> u64 noalloc {
+    list.len(s.held_keys)
+}
+
+pub fn held_mouse_count(s: InputState) -> u64 noalloc {
+    list.len(s.held_mouse)
+}
+
+pub fn text_count(s: InputState) -> u64 noalloc {
+    list.len(s.text)
+}
+
+pub fn text_at(s: InputState, index: u64) -> Option[String] {
+    if index < list.len(s.text) {
+        Some(string.from(s.text[index]))
+    } else {
+        None
+    }
+}
+
+pub fn window_size(s: InputState) -> (u32, u32, u32) noalloc {
+    (s.window_width, s.window_height, s.scale_x120)
+}
+
+pub fn close_requested(s: InputState) -> bool noalloc {
+    s.close_requested
+}
+
+pub fn tick(s: InputState) -> u64 noalloc {
+    s.tick
+}
+
+fn clone_keys(xs: List[gfx_core.input.KeyCode]) -> List[gfx_core.input.KeyCode] {
+    let mut out: List[gfx_core.input.KeyCode] = list.with_capacity(list.len(xs))
+    for k in xs {
+        list.push(mut out, k)
+    }
+    out
+}
+
+fn clone_mouse(xs: List[gfx_core.input.MouseButton]) -> List[gfx_core.input.MouseButton] {
+    let mut out: List[gfx_core.input.MouseButton] = list.with_capacity(list.len(xs))
+    for b in xs {
+        list.push(mut out, b)
+    }
+    out
+}
+
+fn clone_strings(xs: List[String]) -> List[String] {
+    let mut out: List[String] = list.with_capacity(list.len(xs))
+    for s in xs {
+        list.push(mut out, string.from(s))
+    }
+    out
+}
+
+pub fn clone(s: InputState) -> InputState {
+    InputState(
+        focused: s.focused,
+        focus_lost: s.focus_lost,
+        tick: s.tick,
+        held_keys: clone_keys(s.held_keys),
+        pressed_keys: clone_keys(s.pressed_keys),
+        released_keys: clone_keys(s.released_keys),
+        held_mouse: clone_mouse(s.held_mouse),
+        pressed_mouse: clone_mouse(s.pressed_mouse),
+        released_mouse: clone_mouse(s.released_mouse),
+        mouse_x: s.mouse_x,
+        mouse_y: s.mouse_y,
+        has_mouse_pos: s.has_mouse_pos,
+        mouse_dx: s.mouse_dx,
+        mouse_dy: s.mouse_dy,
+        wheel_x: s.wheel_x,
+        wheel_y: s.wheel_y,
+        text: clone_strings(s.text),
+        window_width: s.window_width,
+        window_height: s.window_height,
+        scale_x120: s.scale_x120,
+        close_requested: s.close_requested,
+    )
+}
+
+fn keys_eq(a: List[gfx_core.input.KeyCode], b: List[gfx_core.input.KeyCode]) -> bool noalloc {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. list.len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn mouse_eq(
+    a: List[gfx_core.input.MouseButton],
+    b: List[gfx_core.input.MouseButton],
+) -> bool noalloc {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. list.len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn strings_eq(a: List[String], b: List[String]) -> bool noalloc {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for i in 0u64 .. list.len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn state_eq(a: InputState, b: InputState) -> bool noalloc {
+    a.focused == b.focused
+        && a.focus_lost == b.focus_lost
+        && a.tick == b.tick
+        && a.mouse_x == b.mouse_x
+        && a.mouse_y == b.mouse_y
+        && a.has_mouse_pos == b.has_mouse_pos
+        && a.mouse_dx == b.mouse_dx
+        && a.mouse_dy == b.mouse_dy
+        && a.wheel_x == b.wheel_x
+        && a.wheel_y == b.wheel_y
+        && a.window_width == b.window_width
+        && a.window_height == b.window_height
+        && a.scale_x120 == b.scale_x120
+        && a.close_requested == b.close_requested
+        && keys_eq(a.held_keys, b.held_keys)
+        && keys_eq(a.pressed_keys, b.pressed_keys)
+        && keys_eq(a.released_keys, b.released_keys)
+        && mouse_eq(a.held_mouse, b.held_mouse)
+        && mouse_eq(a.pressed_mouse, b.pressed_mouse)
+        && mouse_eq(a.released_mouse, b.released_mouse)
+        && strings_eq(a.text, b.text)
+}
