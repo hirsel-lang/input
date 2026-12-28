@@ -31,4 +31,4 @@ jobs:
         hirsel.ai/input@1/laws/focus_loss_reset_laws
         hirsel.ai/input@1/laws/press_release_and_edge_laws
         hirsel.ai/input@1/laws/settings_round_trip_laws
-      floors: '{".": 6}'
+      floors: '{". --grant Tasks": 6}'
