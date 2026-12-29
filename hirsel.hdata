@@ -25,7 +25,7 @@ pkg_v1.Package(
                 root: "sha256:7f3d1936611248d67652af798c6096b7ceabd6410a598ec5e8e02a48c47b02ac",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/gfx",
-                    rev: "49656483d192172e82423d4b6bf273ea5fbe5a15",
+                    rev: "ec7935546951806dc4b277b688d03d1f23a7d7bc",
                     reference: None,
                     dir: Some("gfx_core"),
                 ),
