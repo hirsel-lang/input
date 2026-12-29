@@ -22,10 +22,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/gfx_core",
                 major: 1,
-                root: "sha256:0a822b07964066a855c9b720b0683a2592a88fa06f721305500344a938fcc6dc",
+                root: "sha256:cec857f091cbece690bb42895bde11b3791326e040e396caaa9fac7a675fc284",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/gfx",
-                    rev: "b0d4741fa7954360ce7788a8552d51b7851b6640",
+                    rev: "1c7bc13dbcd721530f7cadbd9c6fe5a2ce1d40a5",
                     reference: None,
                     dir: Some("gfx_core"),
                 ),
